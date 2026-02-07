@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+pnpm-lock.yaml
+package-lock.json
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+
+# Environment（.env 提交默认示例；真实密钥只放在 .env.local 等，不提交）
+.env.local
+.env.development
+.env.production
+.env.*.local
+
+# Temp files & user data
+temp/
+output/
+input/
+*.log
+
+# OS
+.DS_Store
+.history/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# TypeScript
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+
+# Testing
+coverage/
+
+# Debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*

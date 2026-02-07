@@ -1,0 +1,61 @@
+version: '3.8'
+
+services:
+  ai-mt-translator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    volumes:
+      # 挂载临时和输出目录，便于数据持久化和清理
+      - ./temp:/app/temp
+      - ./output:/app/output
+    environment:
+      # 翻译模型配置（必需）
+      - TRANSLATION_BASE_URL=${TRANSLATION_BASE_URL}
+      - TRANSLATION_API_KEY=${TRANSLATION_API_KEY}
+      - TRANSLATION_MODEL=${TRANSLATION_MODEL:-gpt-4}
+      
+      # 视觉模型配置（必需）
+      - VISION_BASE_URL=${VISION_BASE_URL}
+      - VISION_API_KEY=${VISION_API_KEY}
+      - VISION_MODEL=${VISION_MODEL:-gpt-4-vision-preview}
+      
+      # Agent 模型配置（可选）
+      - AGENT_BASE_URL=${AGENT_BASE_URL}
+      - AGENT_API_KEY=${AGENT_API_KEY}
+      - AGENT_MODEL=${AGENT_MODEL}
+      
+      # 默认设置
+      - DEFAULT_SOURCE_LANGUAGE=${DEFAULT_SOURCE_LANGUAGE:-auto}
+      - DEFAULT_TARGET_LANGUAGE=${DEFAULT_TARGET_LANGUAGE:-zh-CN}
+      - DEFAULT_PARSE_MODE=${DEFAULT_PARSE_MODE:-auto}
+      - DEFAULT_DOMAIN_CONTEXT=${DEFAULT_DOMAIN_CONTEXT:-通用}
+      
+      # 分块参数
+      - CHUNK_MIN_SIZE=${CHUNK_MIN_SIZE:-2000}
+      - CHUNK_MAX_SIZE=${CHUNK_MAX_SIZE:-3000}
+      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-200}
+      
+      # 并发参数
+      - MAX_CONCURRENT=${MAX_CONCURRENT:-3}
+      - RATE_LIMIT=${RATE_LIMIT:-10}
+      
+      # 系统限制
+      - MAX_FILE_SIZE=${MAX_FILE_SIZE:-52428800}
+      - MAX_PAGES=${MAX_PAGES:-200}
+      - PREVIEW_PAGES=${PREVIEW_PAGES:-5}
+      
+      # 存储设置
+      - TEMP_DIR=/app/temp
+      - OUTPUT_DIR=/app/output
+      - CLEANUP_INTERVAL=${CLEANUP_INTERVAL:-1}
+      - RETENTION_PERIOD=${RETENTION_PERIOD:-24}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
