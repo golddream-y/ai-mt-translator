@@ -96,16 +96,16 @@ export async function POST(request: Request): Promise<Response> {
             pageNumber: fc.pageNumber,
           }));
 
-          // 创建 orchestrator 并执行翻译
+          // 创建 orchestrator 并执行翻译（传入 signal：客户端断开或取消时可中止）
           const orchestrator = new TranslationAgentOrchestrator();
-          
+          const signal = request.signal;
           let lastProgress: TranslationProgress | null = null;
           const results = await orchestrator.translate(
             chunks,
             translationConfig,
             (progress) => {
               lastProgress = progress;
-              if (!abortController.signal.aborted) {
+              if (!abortController.signal.aborted && !signal.aborted) {
                 const event: TranslateEvent = {
                   type: "progress",
                   data: progress,
@@ -116,11 +116,14 @@ export async function POST(request: Request): Promise<Response> {
             },
             (status) => {
               logger.info(status);
-            }
+            },
+            undefined, // onLog
+            undefined, // terminology
+            signal
           );
 
-          // 检查是否已取消
-          if (abortController.signal.aborted) {
+          // 检查是否已取消（本地 AbortController 或客户端 request.signal）
+          if (abortController.signal.aborted || signal.aborted) {
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({ type: "error", data: { message: "任务已取消", code: "CANCELLED" } })}\n\n`

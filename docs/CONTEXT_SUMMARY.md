@@ -110,7 +110,8 @@ docs/
 │   ├── requirements.md                # 需求文档
 │   ├── design.md                      # 设计文档
 │   ├── tasks.md                       # 任务清单
-│   └── PDF_TO_MARKDOWN_GLM_OCR.md     # PDF→Markdown（GLM-OCR）技术方案（可独立使用）
+│   └── features/
+│       └── PDF_TO_MARKDOWN_GLM_OCR.md  # PDF→Markdown（GLM-OCR）技术方案（可独立使用）
 ├── troubleshooting/                    # 故障排除
 │   ├── TROUBLESHOOTING.md             # 故障排除指南
 │   └── PERFORMANCE_OPTIMIZATION.md    # 性能优化
@@ -187,7 +188,7 @@ docs/
 - [ ] 优化属性测试超时（fast-check）
 
 ### 功能
-- [ ] **PDF→Markdown（GLM-OCR）管线**：见 [docs/specs/PDF_TO_MARKDOWN_GLM_OCR.md](specs/PDF_TO_MARKDOWN_GLM_OCR.md)，模块化设计，可独立产出带图 Markdown 再接入翻译
+- [ ] **PDF→Markdown（GLM-OCR）管线**：见 [docs/specs/features/PDF_TO_MARKDOWN_GLM_OCR.md](specs/features/PDF_TO_MARKDOWN_GLM_OCR.md)，模块化设计，可独立产出带图 Markdown 再接入翻译
 - [ ] 支持更多图片翻译提供商
 - [ ] 批量文件翻译
 - [ ] 翻译历史记录

@@ -8,6 +8,7 @@ import { AnalyzeResponse } from "@/types/api";
 import { PDFValidator } from "@/lib/pdf/validator";
 import { PDFComplexityAnalyzer } from "@/lib/pdf/analyzer";
 import { MarkdownProcessor } from "@/lib/markdown/processor";
+import { ParseMode } from "@/types/pdf";
 import { tempFileManager } from "@/lib/storage/temp";
 import { logger } from "@/lib/errors/logger";
 import { v4 as uuidv4 } from "uuid";
@@ -103,13 +104,13 @@ export async function POST(request: Request): Promise<NextResponse<AnalyzeRespon
           metadata: {
             pageCount: analysis.estimatedPages,
             fileSize: file.size,
-            fileName: file.name,
+            isEncrypted: false, // Markdown 文件不加密
           },
         },
         complexity: {
           totalPages: analysis.estimatedPages,
           analyzedPages: analysis.estimatedPages,
-          recommendation: "fast" as const,
+          recommendation: ParseMode.FAST,
           pageComplexity: [],
           statistics: {
             simplePages: analysis.estimatedPages,

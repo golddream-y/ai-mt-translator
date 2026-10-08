@@ -319,18 +319,47 @@ export class MarkdownProcessor {
   }
 
   /**
-   * 下载单个图片
+   * 下载单个图片（502/5xx 或网络错误时自动重试最多 3 次，间隔 1s/2s）
    */
   private async downloadImage(url: string, localPath: string): Promise<void> {
-    const response = await axios.get(url, {
-      responseType: "arraybuffer",
-      timeout: 30000, // 30秒超时
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; PDF-Translator/1.0)",
-      },
-    });
+    const maxRetries = 3;
+    const retryDelays = [1000, 2000]; // 第 2、3 次重试前等待 ms
 
-    await fs.writeFile(localPath, response.data);
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await axios.get(url, {
+          responseType: "arraybuffer",
+          timeout: 30000,
+          headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; PDF-Translator/1.0)",
+          },
+          validateStatus: (status) => status >= 200 && status < 300,
+        });
+        await fs.writeFile(localPath, response.data);
+        return;
+      } catch (error: unknown) {
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        const isRetryable =
+          status === 502 ||
+          status === 503 ||
+          status === 504 ||
+          (status != null && status >= 500) ||
+          (axios.isAxiosError(error) && (error.code === "ECONNRESET" || error.code === "ETIMEDOUT"));
+        if (attempt < maxRetries && isRetryable) {
+          const delay = retryDelays[attempt - 1] ?? 2000;
+          logger.warn("图片下载失败，即将重试", {
+            url,
+            attempt,
+            maxRetries,
+            status,
+            delayMs: delay,
+          });
+          await new Promise((r) => setTimeout(r, delay));
+          continue;
+        }
+        throw error;
+      }
+    }
   }
 
   /**

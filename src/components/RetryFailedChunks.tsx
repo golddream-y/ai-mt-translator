@@ -5,7 +5,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useTranslationStore } from "@/store/useTranslationStore";
 import { Button } from "@/components/ui/button";
 import { RefreshCw, Loader2, CheckCircle2, XCircle, AlertCircle } from "lucide-react";
@@ -31,6 +31,7 @@ interface RetryResult {
 
 export function RetryFailedChunks({ failedChunks, onRetryComplete }: RetryFailedChunksProps) {
   const { uploadState, configState } = useTranslationStore();
+  const retryAbortRef = useRef<AbortController | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
   const [retryProgress, setRetryProgress] = useState<{
     completed: number;
@@ -53,11 +54,13 @@ export function RetryFailedChunks({ failedChunks, onRetryComplete }: RetryFailed
     setRetryError(null);
     setRetryResults(null);
     setRetryProgress({ completed: 0, total: retryableChunks.length });
+    retryAbortRef.current = new AbortController();
 
     try {
       const response = await fetch("/api/translate/retry", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: retryAbortRef.current.signal,
         body: JSON.stringify({
           taskId: uploadState.taskId,
           failedChunks: retryableChunks.map((c) => ({
@@ -99,8 +102,9 @@ export function RetryFailedChunks({ failedChunks, onRetryComplete }: RetryFailed
               const event = JSON.parse(line.slice(6));
               
               if (event.type === "progress") {
+                const done = event.data.completedChunks + event.data.failedChunks + (event.data.skippedChunks ?? 0);
                 setRetryProgress({
-                  completed: event.data.completedChunks + event.data.failedChunks,
+                  completed: done,
                   total: event.data.totalChunks,
                   currentChunk: event.data.processingChunks?.[0],
                 });
@@ -117,11 +121,17 @@ export function RetryFailedChunks({ failedChunks, onRetryComplete }: RetryFailed
         }
       }
     } catch (error: any) {
-      setRetryError(error.message || "重试失败");
+      const isAbort = error?.name === "AbortError";
+      setRetryError(isAbort ? "已取消重试" : error.message || "重试失败");
     } finally {
+      retryAbortRef.current = null;
       setIsRetrying(false);
       setRetryProgress(null);
     }
+  };
+
+  const handleCancelRetry = () => {
+    retryAbortRef.current?.abort();
   };
 
   if (retryableChunks.length === 0) {
@@ -150,23 +160,30 @@ export function RetryFailedChunks({ failedChunks, onRetryComplete }: RetryFailed
             </p>
           </div>
         </div>
-        <Button
-          onClick={handleRetry}
-          disabled={isRetrying}
-          className="bg-amber-600 hover:bg-amber-700"
-        >
-          {isRetrying ? (
-            <>
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-              重试中...
-            </>
-          ) : (
-            <>
-              <RefreshCw className="w-4 h-4 mr-2" />
-              重试失败块
-            </>
+        <div className="flex items-center gap-2">
+          <Button
+            onClick={handleRetry}
+            disabled={isRetrying}
+            className="bg-amber-600 hover:bg-amber-700"
+          >
+            {isRetrying ? (
+              <>
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                重试中...
+              </>
+            ) : (
+              <>
+                <RefreshCw className="w-4 h-4 mr-2" />
+                重试失败块
+              </>
+            )}
+          </Button>
+          {isRetrying && (
+            <Button variant="outline" onClick={handleCancelRetry} className="border-amber-300 text-amber-700">
+              取消
+            </Button>
           )}
-        </Button>
+        </div>
       </div>
 
       {/* 重试进度 */}
@@ -174,8 +191,13 @@ export function RetryFailedChunks({ failedChunks, onRetryComplete }: RetryFailed
         <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
           <div className="flex items-center justify-between mb-2">
             <span className="text-sm font-medium text-blue-800">重试进度</span>
-            <span className="text-sm text-blue-600">
-              {retryProgress.completed} / {retryProgress.total}
+            <span className="flex items-center gap-2">
+              <span className="text-sm text-blue-600">
+                {retryProgress.completed} / {retryProgress.total}
+              </span>
+              <Button variant="ghost" size="sm" onClick={handleCancelRetry} className="text-blue-700 h-7">
+                取消
+              </Button>
             </span>
           </div>
           <div className="w-full bg-blue-200 rounded-full h-2">

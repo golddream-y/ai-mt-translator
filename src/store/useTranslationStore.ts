@@ -42,6 +42,8 @@ export interface ConfigState {
     chunkSize: number;
     overlap: number;
   };
+  /** 术语策略：none | one-shot | wave，默认 one-shot */
+  terminologyStrategy?: "none" | "one-shot" | "wave";
   // 图片翻译配置
   imageTranslation?: {
     enabled: boolean;
@@ -56,12 +58,26 @@ export interface ConfigState {
   };
 }
 
+/** 单块实时译文（用于进度页预览） */
+export interface LiveChunkEntry {
+  chunkId: string;
+  translatedText: string;
+  pageNumber?: number;
+}
+
 export interface TranslationState {
   taskId: string | null;
   isTranslating: boolean;
   progress: TranslationProgress | null;
   error: string | null;
   abortController: AbortController | null;
+  /** 实时翻译预览：每块完成时追加，完成或进入结果页时清空 */
+  liveChunks: LiveChunkEntry[];
+}
+
+export interface TerminologyEntry {
+  source: string;
+  target: string;
 }
 
 export interface ResultState {
@@ -71,6 +87,8 @@ export interface ResultState {
   zipPath: string | null;
   statistics: TranslateCompleteData["statistics"] | null;
   failedChunksDetails?: TranslateCompleteData["failedChunksDetails"];
+  /** 本次翻译使用的术语表（源→译），供结果页展示 */
+  terminology?: TerminologyEntry[] | null;
 }
 
 // Store 接口
@@ -102,6 +120,8 @@ export interface TranslationStore {
   updateProgress: (progress: TranslationProgress) => void;
   setTranslationError: (error: string) => void;
   cancelTranslation: () => void;
+  addLiveChunk: (entry: LiveChunkEntry) => void;
+  clearLiveChunks: () => void;
 
   // Actions - 结果相关
   setResult: (result: Partial<ResultState>) => void;
@@ -132,6 +152,7 @@ function getDefaultConfig(): ConfigState {
       chunkSize: 3000,
       overlap: 200,
     },
+    terminologyStrategy: "one-shot",
   };
 }
 
@@ -155,6 +176,7 @@ const initialState = {
     progress: null,
     error: null,
     abortController: null,
+    liveChunks: [],
   },
   resultState: {
     markdown: null,
@@ -162,6 +184,7 @@ const initialState = {
     plainText: null,
     zipPath: null,
     statistics: null,
+    terminology: null,
   },
 };
 
@@ -227,6 +250,7 @@ export const useTranslationStore = create<TranslationStore>((set, get) => ({
         progress: null,
         error: null,
         abortController: new AbortController(),
+        liveChunks: [],
       },
     })),
 
@@ -256,21 +280,37 @@ export const useTranslationStore = create<TranslationStore>((set, get) => ({
       translationState: {
         ...state.translationState,
         isTranslating: false,
-        progress: null,
-        error: null,
+        progress: state.translationState.progress,
+        error: "任务已取消",
         abortController: null,
       },
     }));
   },
 
+  addLiveChunk: (entry) =>
+    set((state) => ({
+      translationState: {
+        ...state.translationState,
+        liveChunks: [...state.translationState.liveChunks, entry],
+      },
+    })),
+
+  clearLiveChunks: () =>
+    set((state) => ({
+      translationState: {
+        ...state.translationState,
+        liveChunks: [],
+      },
+    })),
+
   // 结果相关 Actions
   setResult: (result) =>
     set((state) => ({
       resultState: { ...state.resultState, ...result },
-      // 设置结果时，同时标记翻译完成
       translationState: {
         ...state.translationState,
         isTranslating: false,
+        liveChunks: [],
       },
     })),
 

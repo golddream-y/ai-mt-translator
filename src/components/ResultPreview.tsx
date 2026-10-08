@@ -317,6 +317,37 @@ export function ResultPreview() {
         </div>
       )}
 
+      {/* 本次使用的术语表 */}
+      {resultState.terminology && resultState.terminology.length > 0 && (
+        <div className="border-b border-gray-200 p-6 bg-slate-50">
+          <h4 className="text-sm font-semibold text-gray-700 mb-3 uppercase tracking-wide flex items-center gap-2">
+            <FileText size={16} className="text-slate-500" />
+            本次使用的术语表
+          </h4>
+          <p className="text-xs text-gray-500 mb-3">
+            以下术语在翻译中被优先采用；若发现译法有误，可留作下次改进或使用「自定义术语」覆盖（规划中）。
+          </p>
+          <div className="max-h-[280px] overflow-y-auto rounded-lg border border-gray-200 bg-white">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-gray-100 border-b border-gray-200">
+                <tr>
+                  <th className="text-left py-2 px-3 font-medium text-gray-600">源语</th>
+                  <th className="text-left py-2 px-3 font-medium text-gray-600">译语</th>
+                </tr>
+              </thead>
+              <tbody>
+                {resultState.terminology.map((entry, i) => (
+                  <tr key={i} className="border-b border-gray-100 last:border-0 hover:bg-gray-50">
+                    <td className="py-2 px-3 text-gray-900">{entry.source}</td>
+                    <td className="py-2 px-3 text-gray-700">{entry.target}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* 内容展示区域 - 根据预览模式切换 */}
       {previewMode === "simple" ? (
         <>
@@ -330,7 +361,7 @@ export function ResultPreview() {
                     img: ({ node, ...props }) => {
                       let src = props.src || '';
                       // 将相对路径转换为 API 路径
-                      if (src.startsWith('./images/') && uploadState.taskId) {
+                      if (typeof src === 'string' && src.startsWith('./images/') && uploadState.taskId) {
                         src = `/api/output/${uploadState.taskId}/${src.slice(2)}`;
                       }
                       return <img {...props} src={src} alt={props.alt || ''} />;

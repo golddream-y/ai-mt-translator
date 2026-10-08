@@ -530,3 +530,389 @@ AI MT Translator 是一个基于 Next.js 的 Web 应用程序，使用大语言�
 | P2 | 同步滚动 | 改善预览体验 |
 | P2 | 查找替换 | 批量修改支持 |
 | P3 | 恢复原始 | 撤销所有编辑 |
+
+### 需求 26: 翻译 Prompt 优化与灵活配置
+
+**用户故事:** 作为用户，我希望系统能够使用优化的翻译 Prompt，以便获得更高质量、更一致的翻译结果，同时支持不同领域和文档类型的翻译需求。
+
+#### 验收标准
+
+##### Prompt 结构设计
+1. THE System SHALL 使用分层 Prompt 结构，包含以下层级：
+   - 任务描述层：说明源语言和目标语言
+   - 领域上下文层：使用用户提供的领域背景（**必需，现有功能**）
+   - 术语表层：动态注入术语表（可选，需求 20）
+   - 格式要求层：明确翻译格式和保留规则
+   - 特殊指令层：用户自定义的额外要求（**可选，新增功能**）
+
+2. THE System SHALL 保持现有的领域上下文功能：
+   ```
+   领域上下文：{domainContext}
+   ```
+   - domainContext 由用户在配置界面提供（预设或自定义）
+   - 每次翻译都会使用，不是可选项
+   - 示例："社会保障政策"、"技术文档"、"医学文献"等
+
+3. THE System SHALL 动态构建任务描述：
+   ```
+   请将以下文本从 {sourceLanguage} 翻译到 {targetLanguage}。
+   ```
+
+##### 领域上下文注入
+1. THE System SHALL 在每次翻译时使用用户提供的领域上下文（**必需，现有功能**）
+
+2. THE System SHALL 在 Prompt 中包含：
+   ```
+   领域上下文：{domainContext}
+   ```
+
+3. THE System SHALL 支持用户在配置界面输入自定义领域背景
+
+4. THE System SHALL 提供常用领域预设选项（社会保障、技术文档、医学、法律、金融等）
+
+5. THE System SHALL 在格式要求中引用领域上下文：
+   ```
+   - 使用 {domainContext} 领域的专业术语
+   ```
+
+##### 标准格式要求
+1. THE System SHALL 在所有翻译 Prompt 中包含以下标准要求：
+   ```
+   要求：
+   - 保持原文格式（段落、换行、列表等）
+   - 保留技术术语和专有名词（如适用）
+   - 使用 {domainContext} 领域的专业术语
+   - 若术语表中有对应条目且与当前句意一致，优先使用术语表中的译法
+   - 确保翻译自然流畅
+   - 只输出目标语言，不要保留原文中的其他语言
+   - 不要重复上文已翻译的句子
+   - 只输出翻译结果，不要添加任何解释或注释
+   ```
+
+2. THE System SHALL 确保所有内容都被完整翻译（包括标题、章节名称等）
+
+3. THE System SHALL 明确指示保留数学公式和代码块不翻译
+
+##### 特殊指令支持
+1. THE System SHALL 支持用户添加自定义翻译指令
+
+2. WHEN 用户提供特殊指令 THEN THE System SHALL 在 Prompt 中添加：
+   ```
+   特殊要求：
+   {customInstructions}
+   ```
+
+3. THE System SHALL 提供常用特殊指令模板：
+   - "保留所有代码块不翻译"
+   - "保留品牌名称和产品名称"
+   - "使用正式/非正式语气"
+   - "保留专业术语的英文原文（括号注释）"
+
+##### Prompt 配置接口
+1. THE System SHALL 提供 `TranslationPromptConfig` 接口：
+   ```typescript
+   interface TranslationPromptConfig {
+     sourceLanguage: string;
+     targetLanguage: string;
+     domainContext?: string;
+     documentType?: string;
+     customInstructions?: string;
+   }
+   ```
+
+2. THE System SHALL 提供 `buildTranslationPrompt()` 函数动态构建 Prompt
+
+3. THE System SHALL 在翻译引擎中使用构建的 Prompt
+
+##### UI 配置界面
+1. THE System SHALL 在翻译配置页面提供"领域背景"输入框
+
+2. THE System SHALL 提供领域预设下拉菜单和自定义输入选项
+
+3. THE System SHALL 在高级设置中提供"特殊翻译要求"文本框
+
+4. THE System SHALL 显示 Prompt 预览（可选，用于调试）
+
+##### 翻译一致性保证
+1. THE System SHALL 确保所有文本块使用相同的 Prompt 模板
+
+2. THE System SHALL 在 Prompt 中强调术语一致性要求
+
+3. THE System SHALL 在分块翻译时保持上下文连贯性
+
+### 需求 27: 翻译质量后处理与验证
+
+**用户故事:** 作为用户，我希望系统能够自动检测和修复翻译结果中的常见问题，以便获得更高质量的最终输出。
+
+#### 验收标准
+
+##### 格式修复
+1. THE System SHALL 在翻译完成后执行格式修复步骤
+
+2. WHEN 检测到 HTML 表格 THEN THE System SHALL 尝试转换为 Markdown 表格格式
+
+3. WHEN 检测到数学公式中的多余空格 THEN THE System SHALL 移除空格（如 `2 I` → `2I`）
+
+4. WHEN 检测到列表缩进错误 THEN THE System SHALL 修复缩进
+
+5. THE System SHALL 修复常见的 Markdown 语法错误
+
+##### 一致性检查
+1. THE System SHALL 检测中英文混杂问题
+
+2. WHEN 检测到未翻译的英文标题 THEN THE System SHALL 标记为警告
+
+3. THE System SHALL 检查专业术语翻译的一致性
+
+4. WHEN 同一术语有多种翻译 THEN THE System SHALL 记录不一致项
+
+5. THE System SHALL 提供术语一致性报告
+
+##### 完整性验证
+1. THE System SHALL 比较原文和译文的段落数量
+
+2. WHEN 段落数量差异超过 10% THEN THE System SHALL 发出警告
+
+3. THE System SHALL 验证图片引用的完整性
+
+4. WHEN 图片引用缺失 THEN THE System SHALL 标记为错误
+
+5. THE System SHALL 验证 Markdown 语法的有效性
+
+##### 质量评分
+1. THE System SHALL 为翻译结果生成质量评分（0-100）
+
+2. THE System SHALL 评估以下维度：
+   - 完整性：内容是否完整翻译
+   - 一致性：术语翻译是否一致
+   - 格式保留：原文格式是否保留
+   - 可读性：译文是否流畅自然
+
+3. THE System SHALL 生成问题列表，包含：
+   - 问题类型（格式、一致性、完整性等）
+   - 问题位置（行号或段落）
+   - 严重程度（错误、警告、提示）
+   - 建议修复方案
+
+4. WHEN 质量评分低于 70 分 THEN THE System SHALL 显示警告提示
+
+5. THE System SHALL 在结果页面显示质量报告
+
+##### 自动修复
+1. THE System SHALL 自动修复可修复的问题（格式、空格等）
+
+2. THE System SHALL 记录所有自动修复的操作
+
+3. THE System SHALL 提供"查看修复详情"功能
+
+4. THE System SHALL 允许用户撤销自动修复
+
+##### 后处理管道
+1. THE System SHALL 实现后处理管道：
+   ```
+   翻译完成 → 格式修复 → 一致性检查 → 完整性验证 → 质量评分 → 最终输出
+   ```
+
+2. THE System SHALL 在每个步骤记录处理日志
+
+3. THE System SHALL 支持跳过某些后处理步骤（配置选项）
+
+### 需求 28: 图片文件命名优化
+
+**用户故事:** 作为用户，我希望提取的图片文件名更有意义，以便快速识别图片内容和位置。
+
+#### 验收标准
+
+##### 智能命名策略
+1. THE System SHALL 使用有意义的文件名而非哈希值
+
+2. THE System SHALL 根据图片类型和位置生成文件名：
+   - 图表：`figure_{chapter}_{number}_{description}.jpg`
+   - 表格：`table_{chapter}_{number}_{description}.jpg`
+   - 照片：`photo_{page}_{index}.jpg`
+   - 其他：`image_{page}_{index}.jpg`
+
+3. WHEN 图片有 alt 文本 THEN THE System SHALL 使用 alt 文本作为描述部分
+
+4. WHEN 图片无 alt 文本 THEN THE System SHALL 使用视觉模型生成简短描述
+
+##### 文件名规范
+1. THE System SHALL 确保文件名符合以下规范：
+   - 仅包含字母、数字、下划线和连字符
+   - 长度不超过 100 字符
+   - 使用小写字母
+   - 避免特殊字符和空格
+
+2. THE System SHALL 处理文件名冲突（添加序号后缀）
+
+3. THE System SHALL 保留原始文件扩展名（.jpg, .png, .gif 等）
+
+##### 描述性 Alt 文本
+1. THE System SHALL 在 Markdown 中使用描述性 alt 文本：
+   ```markdown
+   ![图 1.1: 动态社会保障框架](./images/figure_1_1_dynamic_social_security.jpg)
+   ```
+
+2. WHEN 原文有图片说明 THEN THE System SHALL 翻译并使用该说明作为 alt 文本
+
+3. WHEN 原文无图片说明 THEN THE System SHALL 使用视觉模型生成描述
+
+##### 图片元数据
+1. THE System SHALL 为每张图片生成元数据文件（可选）：
+   ```json
+   {
+     "filename": "figure_1_1_dynamic_social_security.jpg",
+     "originalHash": "60091e97aefe...",
+     "page": 1,
+     "type": "figure",
+     "altText": "图 1.1: 动态社会保障框架",
+     "description": "展示动态社会保障的核心目标和政策路径"
+   }
+   ```
+
+2. THE System SHALL 在 images 目录下生成 `metadata.json` 文件
+
+##### 配置选项
+1. THE System SHALL 提供图片命名策略配置：
+   - `descriptive`: 使用描述性名称（默认）
+   - `hash`: 使用哈希值（当前方式）
+   - `sequential`: 使用顺序编号（image_001.jpg）
+
+2. THE System SHALL 允许用户在高级设置中选择命名策略
+
+### 需求 29: 术语表功能
+
+**用户故事:** 作为用户，我希望系统能够维护术语表，以便确保专业术语翻译的一致性和准确性。
+
+#### 验收标准
+
+##### 术语表管理
+1. THE System SHALL 支持用户创建和管理术语表
+
+2. THE System SHALL 提供术语表编辑界面，包含：
+   - 源语言术语
+   - 目标语言翻译
+   - 术语类别（技术、法律、医学等）
+   - 使用说明（可选）
+
+3. THE System SHALL 支持导入/导出术语表（CSV、JSON 格式）
+
+4. THE System SHALL 提供预设术语表模板（常见领域）
+
+##### 术语表应用
+1. WHEN 用户启用术语表 THEN THE System SHALL 在翻译前提取术语
+
+2. THE System SHALL 在翻译 Prompt 中注入术语表：
+   ```
+   专业术语对照表：
+   - Dynamic Social Security → 动态社会保障
+   - actuarial valuation → 精算评估
+   - defined benefit → 待遇确定型
+   ```
+
+3. THE System SHALL 在翻译后验证术语使用的一致性
+
+4. WHEN 检测到术语翻译不一致 THEN THE System SHALL 标记并提供修正建议
+
+##### 术语提取
+1. THE System SHALL 支持从翻译结果中自动提取术语对
+
+2. THE System SHALL 使用 LLM 识别专业术语和对应翻译
+
+3. THE System SHALL 允许用户审核和添加提取的术语到术语表
+
+4. THE System SHALL 支持术语频率统计
+
+##### 术语高亮
+1. THE System SHALL 在预览界面高亮显示术语表中的术语
+
+2. THE System SHALL 在鼠标悬停时显示术语的翻译和说明
+
+3. THE System SHALL 支持点击术语快速跳转到术语表
+
+##### 术语一致性报告
+1. THE System SHALL 生成术语使用报告，包含：
+   - 术语出现次数
+   - 翻译一致性评分
+   - 不一致的翻译实例
+   - 建议的标准翻译
+
+2. THE System SHALL 在质量报告中包含术语一致性评估
+
+### 需求 30: 翻译进度详细日志
+
+**用户故事:** 作为用户，我希望能够查看详细的翻译日志，以便了解翻译过程中的每个步骤和可能的问题。
+
+#### 验收标准
+
+##### 日志级别
+1. THE System SHALL 支持以下日志级别：
+   - INFO: 正常进度信息
+   - WARN: 警告信息（非致命问题）
+   - ERROR: 错误信息（导致失败）
+   - DEBUG: 调试信息（详细技术细节）
+
+2. THE System SHALL 允许用户选择日志详细程度
+
+##### 日志内容
+1. THE System SHALL 记录以下关键事件：
+   - 文件上传和验证
+   - PDF 解析模式选择
+   - 每页的解析结果
+   - 文本分块信息
+   - 每个块的翻译状态
+   - API 调用和重试
+   - 错误和警告
+   - 后处理步骤
+   - 质量检查结果
+
+2. THE System SHALL 为每条日志记录时间戳
+
+3. THE System SHALL 记录处理耗时
+
+##### 日志展示
+1. THE System SHALL 在进度监控界面实时显示日志
+
+2. THE System SHALL 支持日志过滤（按级别、关键词）
+
+3. THE System SHALL 支持日志搜索
+
+4. THE System SHALL 提供日志导出功能（TXT、JSON）
+
+5. THE System SHALL 使用颜色编码区分不同日志级别
+
+##### 问题追踪
+1. WHEN 翻译出现问题 THEN THE System SHALL 在日志中详细记录：
+   - 问题类型
+   - 发生位置（页码、块编号）
+   - 错误消息
+   - 重试次数
+   - 最终处理结果
+
+2. THE System SHALL 提供"仅显示问题"过滤选项
+
+3. THE System SHALL 在翻译完成后生成问题摘要
+
+##### 性能监控
+1. THE System SHALL 记录性能指标：
+   - 每页解析耗时
+   - 每块翻译耗时
+   - API 响应时间
+   - 总处理时间
+
+2. THE System SHALL 识别性能瓶颈
+
+3. THE System SHALL 在日志中标记异常慢的操作
+
+### 需求 31: 翻译任务复盘日志（按任务留存模型输入/输出）
+
+**用户故事:** 作为用户或维护者，我希望能按任务留存每块的模型输入与输出，以便在翻译结束后复盘定位某块未译、残句、术语错误等原因。
+
+#### 验收标准
+
+1. THE System SHALL 支持通过环境变量或配置**可选开启**按任务写入复盘日志，默认关闭
+2. WHEN 复盘日志已开启 AND 翻译任务完成（或取消） THEN THE System SHALL 在该任务的 output 目录下生成结构化日志文件（如 `translation-debug.json`）
+3. THE System SHALL 在复盘日志中记录任务级元数据：taskId、开始/结束时间、语言对、总块数、成功/失败/跳过数
+4. THE System SHALL 在复盘日志中为每个块记录：chunkId、原文（sourceText）、模型原始译文（rawTranslation）、状态、耗时；可选记录用户侧 prompt 片段（不记录 API Key 等敏感信息）
+5. THE System SHALL 在任务目录被清理时一并删除该任务的复盘日志文件
+6. 详细字段定义、格式与实现落点见 [功能方案：翻译调试/复盘日志](features/TRANSLATION_DEBUG_LOG.md)

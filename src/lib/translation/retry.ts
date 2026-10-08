@@ -18,12 +18,22 @@ export interface RetryHandler {
   ): Promise<T>;
 }
 
+export type RetryLogCallback = (
+  level: "info" | "warn" | "error",
+  message: string,
+  details?: Record<string, any>
+) => void;
+
 export interface RetryOptions {
   maxRetries: number;
   initialDelay: number;
   maxDelay: number;
   backoffMultiplier: number;
   retryableErrors: ErrorCode[];
+  /** 可选上下文，会合并进重试相关日志（如 chunkId 便于排查是哪个块在重试） */
+  context?: Record<string, any>;
+  /** 可选：推送到前台日志（如 SSE 运行日志面板） */
+  onLog?: RetryLogCallback;
 }
 
 export class ExponentialBackoffRetryHandler implements RetryHandler {
@@ -49,21 +59,23 @@ export class ExponentialBackoffRetryHandler implements RetryHandler {
 
         // 检查是否可重试
         if (!this.shouldRetry(errorCode, options.retryableErrors)) {
-          logger.error("不可重试的错误", {
-            errorCode,
-            attempt,
-            error: error.message,
-          });
+          const details = { ...options.context, errorCode, attempt, error: error.message };
+          logger.error("不可重试的错误", details);
+          const msg = options.context?.chunkId
+            ? `块 ${options.context.chunkId} 遇到不可重试错误: ${error.message}`
+            : `不可重试的错误: ${error.message}`;
+          options.onLog?.("error", msg, details);
           throw this.createRetryError(error, errorCode, attempt);
         }
 
         // 最后一次尝试失败
         if (attempt === options.maxRetries) {
-          logger.error("重试次数已达上限", {
-            errorCode,
-            attempt,
-            maxRetries: options.maxRetries,
-          });
+          const details = { ...options.context, errorCode, attempt, maxRetries: options.maxRetries };
+          logger.error("重试次数已达上限", details);
+          const msg = options.context?.chunkId
+            ? `块 ${options.context.chunkId} 重试次数已达上限（${attempt + 1} 次）`
+            : `重试次数已达上限（${attempt + 1} 次）`;
+          options.onLog?.("error", msg, details);
           throw this.createRetryError(error, errorCode, attempt);
         }
 
@@ -75,12 +87,19 @@ export class ExponentialBackoffRetryHandler implements RetryHandler {
           options.backoffMultiplier
         );
 
-        logger.warn("重试中", {
+        const retryDetails = {
+          ...options.context,
           errorCode,
           attempt: attempt + 1,
           maxRetries: options.maxRetries,
           delayMs: delay,
-        });
+        };
+        logger.warn("重试中", retryDetails);
+        const reason = errorCode === ErrorCode.RATE_LIMIT ? "限流" : "服务过载";
+        const retryMsg = options.context?.chunkId
+          ? `块 ${options.context.chunkId} 因${reason}重试中（第 ${attempt + 1} 次，${delay}ms 后重试）`
+          : `重试中（第 ${attempt + 1} 次，${delay}ms 后重试）`;
+        options.onLog?.("warn", retryMsg, retryDetails);
 
         await this.sleep(delay);
       }

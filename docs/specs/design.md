@@ -8,7 +8,7 @@ AI MT Translator 是一个基于 Next.js 14+ 的 Web 应用程序，采用 App R
 
 1. **无状态架构**: 使用文件系统而非数据库，简化部署和扩展
 2. **混合解析**: 根据页面复杂度智能选择快速模式或精确模式
-3. **流式反馈**: 使用 SSE 提供实时进度更新
+3. **流式反馈**: 使用 SSE 提供实时进度更新；可选按块推送译文内容（实时翻译预览），便于及早发现问题
 4. **容错设计**: 指数退避重试、优雅降级和清晰的错误消息
 5. **模块化**: 清晰的组件边界，便于测试和维护
 
@@ -90,6 +90,8 @@ graph TB
    → TranslationEngine 分块 → AgentOrchestrator 并发翻译 
    → 实时推送进度 → 生成多格式输出 → 返回结果路径
    ```
+   - **实时翻译预览**：翻译过程中除进度外，可选择性推送每块译文（SSE 事件 `chunk-complete`），前端按文档顺序展示，便于及早发现残句、术语等问题。详见 [功能方案：实时翻译预览](features/REAL_TIME_TRANSLATION_PREVIEW.md)。
+   - **翻译调试/复盘日志**：可选按任务将每块的模型输入（原文、prompt 片段）与输出（原始译文）写入 `output/<taskId>/translation-debug.json`，便于事后复盘定位未译、残句等问题。详见 [功能方案：翻译调试/复盘日志](features/TRANSLATION_DEBUG_LOG.md)。
 
 ### 目录结构
 
@@ -1999,4 +2001,469 @@ RETENTION_PERIOD=24  # 小时
 4. **数据库集成**
    - 添加数据库存储任务历史
    - 实现用户认证和配额管理
+
+## 翻译质量优化设计
+
+### 10. TranslationPromptBuilder (翻译 Prompt 构建器)
+
+**职责**: 动态构建分层翻译 Prompt，支持灵活配置
+
+**接口**:
+```typescript
+interface TranslationPromptBuilder {
+  build(config: TranslationPromptConfig): string;
+}
+
+interface TranslationPromptConfig {
+  sourceLanguage: string;
+  targetLanguage: string;
+  domainContext?: string;
+  documentType?: string;
+  customInstructions?: string;
+}
+```
+
+**Prompt 结构**:
+```
+1. 任务描述层（动态）：
+   请将以下文本从 {sourceLanguage} 翻译到 {targetLanguage}。
+
+2. 领域上下文层（必需）：
+   领域上下文：{domainContext}
+   
+   注意：
+   - domainContext 由用户在配置界面提供（预设或自定义）
+   - 这是现有功能，必须保留
+   - 示例："社会保障政策"、"技术文档"、"医学文献"等
+
+3. 术语表层（可选）：
+   术语表（以下译法在本文档/本领域中建议优先使用；若该词在当前句中含义明显不同，可依语境选择更贴切的译法）：
+   - {source_term} -> {target_term}
+   - ...
+   
+   注意：
+   - 这是术语一致性功能（需求 20），可选
+   - 不影响领域上下文的使用
+
+4. 格式要求层（标准）：
+   要求：
+   - 保持原文格式（段落、换行、列表等）
+   - 保留技术术语和专有名词（如适用）
+   - 使用 {domainContext} 领域的专业术语
+   - 若术语表中有对应条目且与当前句意一致，优先使用术语表中的译法
+   - 确保翻译自然流畅
+   - 只输出目标语言，不要保留原文中的其他语言
+   - 不要重复上文已翻译的句子
+   - 只输出翻译结果，不要添加任何解释或注释
+
+5. 特殊指令层（可选，需求 26 新增）：
+   特殊要求：
+   {customInstructions}
+   
+   注意：
+   - 这是新增的可选功能
+   - 允许用户添加额外的翻译指令
+   - 不影响现有的领域上下文和术语表功能
+
+6. 波次模式输出格式（可选，需求 21 新增）：
+   输出格式：先输出整段译文，然后换行，再输出一行 "TERMS:"，
+   接着每行一个术语对，格式为 "源词 -> 译词"（约 5–10 条本段中出现的重要术语即可）。
+```
+
+**重要说明**：
+- **完全向后兼容**：现有的 `domainContext` 字段保持不变，继续从用户配置中获取
+- **领域上下文是必需的**：每次翻译都会使用，不是可选项
+- **新增功能是可选的**：`customInstructions` 是新增的可选字段，不影响现有功能
+- **Prompt 构建器只是重构**：将现有的 `buildTranslationPrompt` 方法提取为独立模块，逻辑保持一致
+
+**实现要点**:
+- 使用模板字符串动态组装 Prompt
+- 领域上下文和特殊指令为可选项
+- 确保所有文本块使用相同的 Prompt 模板
+- _需求: 26.1-26.6_
+
+### 11. TranslationPostProcessor (翻译后处理器)
+
+**职责**: 对翻译结果进行格式修复、一致性检查和质量评分
+
+**接口**:
+```typescript
+interface TranslationPostProcessor {
+  process(
+    results: TranslationResult[],
+    originalText: string,
+    images: ExtractedImage[]
+  ): PostProcessResult;
+}
+
+interface PostProcessResult {
+  processedResults: TranslationResult[];
+  qualityReport: QualityReport;
+  autoFixLog: AutoFixLog[];
+}
+
+interface QualityReport {
+  overallScore: number;  // 0-100
+  dimensions: {
+    completeness: number;
+    consistency: number;
+    formatPreservation: number;
+    readability: number;
+  };
+  issues: QualityIssue[];
+}
+
+interface QualityIssue {
+  type: 'format' | 'consistency' | 'completeness' | 'other';
+  severity: 'error' | 'warning' | 'info';
+  location: string;  // 行号或段落
+  description: string;
+  suggestion?: string;
+}
+
+interface AutoFixLog {
+  type: string;
+  location: string;
+  before: string;
+  after: string;
+}
+```
+
+**处理流程**:
+```
+1. 格式修复
+   - HTML 表格 → Markdown 表格
+   - 数学公式空格修复（2 I → 2I）
+   - 列表缩进修复
+   - Markdown 语法错误修复
+
+2. 一致性检查
+   - 中英文混杂检测
+   - 术语翻译一致性检查
+   - 生成不一致项报告
+
+3. 完整性验证
+   - 段落数量对比
+   - 图片引用完整性检查
+   - Markdown 语法有效性验证
+
+4. 质量评分
+   - 计算各维度得分
+   - 生成问题列表
+   - 提供修复建议
+```
+
+**实现要点**:
+- 自动修复可修复的问题
+- 记录所有修复操作
+- 支持撤销自动修复
+- _需求: 27.1-27.6_
+
+### 12. ImageNamingStrategy (图片命名策略)
+
+**职责**: 为提取的图片生成有意义的文件名
+
+**接口**:
+```typescript
+interface ImageNamingStrategy {
+  generateFilename(
+    image: ExtractedImage,
+    context: ImageContext
+  ): string;
+  
+  generateAltText(
+    image: ExtractedImage,
+    visionModel?: ModelConfig
+  ): Promise<string>;
+}
+
+interface ImageContext {
+  pageNumber: number;
+  imageIndex: number;
+  imageType?: 'figure' | 'table' | 'photo' | 'other';
+  chapter?: string;
+  originalAlt?: string;
+}
+
+enum NamingMode {
+  DESCRIPTIVE = 'descriptive',  // 描述性名称（默认）
+  HASH = 'hash',                // 哈希值
+  SEQUENTIAL = 'sequential'     // 顺序编号
+}
+```
+
+**命名规则**:
+```
+descriptive 模式：
+- 图表：figure_{chapter}_{number}_{description}.jpg
+- 表格：table_{chapter}_{number}_{description}.jpg
+- 照片：photo_{page}_{index}.jpg
+- 其他：image_{page}_{index}.jpg
+
+hash 模式：
+- {sha256_hash}.{ext}
+
+sequential 模式：
+- image_001.jpg, image_002.jpg, ...
+```
+
+**实现要点**:
+- 文件名仅包含字母、数字、下划线和连字符
+- 长度不超过 100 字符
+- 使用小写字母
+- 处理文件名冲突（添加序号后缀）
+- 可选：生成图片元数据文件
+- _需求: 28.1-28.5_
+
+### 13. TerminologyManager (术语表管理器)
+
+**职责**: 管理术语表，确保翻译一致性
+
+**接口**:
+```typescript
+interface TerminologyManager {
+  createGlossary(name: string): Glossary;
+  loadGlossary(path: string): Promise<Glossary>;
+  saveGlossary(glossary: Glossary, path: string): Promise<void>;
+  extractTerms(results: TranslationResult[]): Promise<TermPair[]>;
+  applyGlossary(
+    prompt: string,
+    glossary: Glossary
+  ): string;
+  validateConsistency(
+    results: TranslationResult[],
+    glossary: Glossary
+  ): ConsistencyReport;
+}
+
+interface Glossary {
+  name: string;
+  terms: TermPair[];
+  category?: string;
+  description?: string;
+}
+
+interface TermPair {
+  source: string;
+  target: string;
+  category?: string;
+  notes?: string;
+  frequency?: number;
+}
+
+interface ConsistencyReport {
+  score: number;  // 0-100
+  inconsistencies: Inconsistency[];
+  termUsage: Map<string, TermUsage>;
+}
+
+interface Inconsistency {
+  term: string;
+  translations: string[];
+  locations: string[];
+  suggestion: string;
+}
+
+interface TermUsage {
+  term: string;
+  count: number;
+  translations: Map<string, number>;
+}
+```
+
+**功能实现**:
+```
+1. 术语表管理
+   - 创建/编辑术语表
+   - 导入/导出（CSV、JSON）
+   - 预设模板（常见领域）
+
+2. 术语提取
+   - 使用 LLM 从翻译结果中提取术语对
+   - 统计术语频率
+   - 支持用户审核和添加
+
+3. 术语应用
+   - 在翻译 Prompt 中注入术语表
+   - 格式：专业术语对照表：
+     - Term A → 术语 A
+     - Term B → 术语 B
+
+4. 一致性验证
+   - 检测术语翻译不一致
+   - 生成一致性报告
+   - 提供修正建议
+```
+
+**实现要点**:
+- 支持多个术语表
+- 术语表可分类管理
+- 提供术语高亮功能
+- _需求: 29.1-29.5_
+
+### 14. TranslationLogger (翻译日志记录器)
+
+**职责**: 记录详细的翻译过程日志
+
+**接口**:
+```typescript
+interface TranslationLogger {
+  log(level: LogLevel, message: string, context?: LogContext): void;
+  getLog(filter?: LogFilter): LogEntry[];
+  exportLog(format: 'txt' | 'json'): string;
+  clear(): void;
+}
+
+enum LogLevel {
+  INFO = 'info',
+  WARN = 'warn',
+  ERROR = 'error',
+  DEBUG = 'debug'
+}
+
+interface LogContext {
+  taskId?: string;
+  pageNumber?: number;
+  chunkId?: string;
+  duration?: number;
+  [key: string]: any;
+}
+
+interface LogEntry {
+  timestamp: Date;
+  level: LogLevel;
+  message: string;
+  context?: LogContext;
+}
+
+interface LogFilter {
+  level?: LogLevel[];
+  keyword?: string;
+  startTime?: Date;
+  endTime?: Date;
+  taskId?: string;
+}
+```
+
+**日志内容**:
+```
+关键事件：
+- 文件上传和验证
+- PDF 解析模式选择
+- 每页的解析结果
+- 文本分块信息
+- 每个块的翻译状态
+- API 调用和重试
+- 错误和警告
+- 后处理步骤
+- 质量检查结果
+
+日志格式：
+[2024-01-01 12:00:00] [INFO] [task-123] 开始翻译第 1 页 (耗时: 2.5s)
+[2024-01-01 12:00:05] [WARN] [task-123] 检测到未翻译的英文标题
+[2024-01-01 12:00:10] [ERROR] [task-123] API 调用失败，正在重试...
+```
+
+**实现要点**:
+- 使用颜色编码区分日志级别
+- 支持实时日志流
+- 支持日志过滤和搜索
+- 记录性能指标
+- _需求: 30.1-30.5_
+
+## 数据模型扩展
+
+### 翻译配置扩展
+
+```typescript
+interface TranslationConfig {
+  // ... 现有字段 ...
+  
+  // 新增：Prompt 配置
+  promptConfig?: {
+    domainContext?: string;
+    documentType?: string;
+    customInstructions?: string;
+  };
+  
+  // 新增：后处理配置
+  postProcessing?: {
+    enabled: boolean;
+    autoFix: boolean;
+    qualityThreshold: number;  // 0-100
+  };
+  
+  // 新增：图片命名配置
+  imageNaming?: {
+    mode: NamingMode;
+    useVisionForAlt: boolean;
+  };
+  
+  // 新增：术语表配置
+  terminology?: {
+    enabled: boolean;
+    glossaryPath?: string;
+    extractTerms: boolean;
+  };
+  
+  // 新增：日志配置
+  logging?: {
+    level: LogLevel;
+    detailed: boolean;
+  };
+}
+```
+
+### API 响应扩展
+
+```typescript
+// POST /api/translate 完成事件扩展
+interface TranslateCompleteData {
+  // ... 现有字段 ...
+  
+  // 新增：质量报告
+  qualityReport?: QualityReport;
+  
+  // 新增：术语报告
+  terminologyReport?: {
+    extractedTerms: number;
+    consistencyScore: number;
+  };
+  
+  // 新增：自动修复日志
+  autoFixLog?: AutoFixLog[];
+}
+```
+
+## 正确性属性扩展
+
+### 属性 21: Prompt 构建一致性
+
+*对于任何* 翻译任务的所有文本块，使用的 Prompt 模板应该一致（除了文本内容本身）
+
+**验证需求: 26.3**
+
+### 属性 22: 格式修复幂等性
+
+*对于任何* 已修复的翻译结果，再次应用格式修复应该不改变结果（幂等性）
+
+**验证需求: 27.1**
+
+### 属性 23: 质量评分范围
+
+*对于任何* 质量报告，总分和各维度得分应该在 0-100 范围内
+
+**验证需求: 27.4**
+
+### 属性 24: 图片文件名唯一性
+
+*对于任何* 翻译任务提取的图片，生成的文件名应该唯一（无冲突）
+
+**验证需求: 28.2**
+
+### 属性 25: 术语一致性验证
+
+*对于任何* 应用了术语表的翻译结果，术语表中的术语应该使用一致的翻译
+
+**验证需求: 29.4**
 

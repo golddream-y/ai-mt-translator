@@ -430,6 +430,119 @@
     - 测试成本优化效果
     - _需求: 23 - 所有验收标准_
 
+## Chunk 调用后流程处理实现任务
+
+_参考: docs/specs/optimization/TRANSLATION_OUTPUT_OPTIMIZATION.md 第四节_
+
+- [x] 19. Chunk 调用后的流程处理
+  - [x] 19.1 重组前按 chunkId 排序
+    - 在拼装最终正文前，对 `translationResults` 按 `chunkId` 稳定排序（如按 seg 编号与 chunk 编号解析后比较）
+    - 落点：Markdown 在 `reconstructMarkdown` 使用 `results` 前先排序；PDF 在生成最终正文前对结果排序
+    - 保证无论并发完成顺序如何，最终正文顺序与原文一致
+    - _需求: 翻译产物优化 - 4.1_
+  
+  - [x] 19.2 拼接时去掉 chunk 重叠（overlap）
+    - 相邻 chunk 因分块重叠导致译文重复，拼接时只保留「不重叠部分」
+    - 做法：对同一 segment 下多个 chunk 的译文，从第二段起截掉开头若干字符（与 chunk 配置的 overlap 一致，如 200 字符），再与上一段拼接；或按「上一段末尾与下一段开头」匹配去重
+    - 落点：`lib/markdown/engine.ts` 的 `reconstructMarkdown` 中，对 `segmentResults` 在 `join("\n")` 前按顺序做 overlap 去除；若 PDF 有按 chunk 拼接逻辑则同样处理
+    - _需求: 翻译产物优化 - 4.2_
+  
+  - [x] 19.3 边界 1–2 句去重（可选）
+    - 在 19.2 基础上，对相邻块衔接处做简单去重：前块末尾 1–2 句与后块开头 1–2 句若高度相似则只保留一处（如基于编辑距离或子串匹配）
+    - 可与 19.2 合并为同一段后处理逻辑
+    - 已实现：在 `post-processor.ts` 中实现 `applyBoundaryDedup` 函数，使用编辑距离计算相似度
+    - _需求: 翻译产物优化 - 4.3_
+
+## 术语一致性保证实现任务
+
+_参考: docs/specs/optimization/TERMINOLOGY_CONSISTENCY.md_
+
+- [x] 20. 术语一致性保证（术语表提取 + Prompt 注入）
+  - [x] 20.1 创建术语提取器
+    - 编写 `src/lib/translation/terminology-extractor.ts` 实现术语提取功能
+    - 从所有 chunks 的原文中采样（前 3 个 + 后 3 个 chunk，或前 2000 + 后 2000 字符）
+    - 调用模型提取关键术语（专有名词、技术术语、重要概念）并生成「原文 -> 译文」映射表
+    - Prompt 示例：「请从以下文本中提取关键术语（专有名词、技术术语、重要概念），并给出它们在[目标语言]中的标准译法。输出格式：原文 -> 译文，每行一个。」
+    - 返回 `Map<string, string>` 格式的术语表
+    - 若提取失败或返回空，返回空 Map，不阻塞主流程
+    - _需求: 翻译产物优化 - 术语一致性_
+  
+  - [x] 20.2 修改翻译 Prompt 支持术语表
+    - 修改 `src/lib/translation/orchestrator.ts` 的 `buildTranslationPrompt` 方法
+    - 新增可选参数 `terminology?: Map<string, string>`
+    - 若术语表非空，在 prompt 中添加「术语表（请严格使用以下译法）：」段落，列出所有术语映射
+    - 在要求中增加「若术语表中有对应条目，必须使用术语表中的译法」
+    - _需求: 翻译产物优化 - 术语一致性_
+  
+  - [x] 20.3 集成术语提取到翻译流程
+    - 修改 `src/lib/translation/orchestrator.ts` 的 `translate` 方法，新增可选参数 `terminology?: Map<string, string>`
+    - 修改 `src/lib/translation/engine.ts`（PDF 引擎）：在分块后、调用 orchestrator 前，调用术语提取器生成术语表，传递给 orchestrator
+    - 修改 `src/lib/markdown/engine.ts`（Markdown 引擎）：同样在分块后、调用 orchestrator 前提取术语表并传递
+    - 添加状态回调「正在提取关键术语...」和「术语表已生成，共 X 条术语」
+    - _需求: 翻译产物优化 - 术语一致性_
+  
+  - [x] 20.4 可选：后处理术语统一替换
+    - 编写 `src/lib/translation/post-processor.ts` 实现术语后处理
+    - 函数 `applyTerminologyPostProcess(results: TranslationResult[], terminology: Map<string, string>): TranslationResult[]`
+    - 对每个 `result.translatedText`，用术语表做全局替换（只替换完全匹配的术语，避免误替换）
+    - 在翻译完成后、返回结果前调用，确保最终输出的一致性
+    - 可选：记录替换统计（替换了多少处、哪些术语被替换）
+    - _需求: 翻译产物优化 - 术语一致性（增强）_
+  
+  - [ ] 20.5 编写术语提取的属性测试
+    - **属性 12：术语提取返回有效映射表**
+    - **属性 13：术语表包含关键术语**
+    - **验证需求: 翻译产物优化 - 术语一致性**
+
+## 术语策略模块化与波次增量术语实现任务
+
+_参考: docs/specs/optimization/TERMINOLOGY_CONSISTENCY.md 第四、五节_
+
+- [ ] 21. 术语策略模块化与波次增量术语（可选）
+  - [ ] 21.1 配置与开关
+    - 在 `TranslationConfig`（及类型定义）中增加 `terminologyStrategy: "none" | "one-shot" | "wave"`
+    - 默认值为 `one-shot`，与当前行为一致
+    - 前端翻译配置区域增加「术语策略」选项（下拉/单选）：不使用 / 一次性提取 / 波次增量
+    - API 与 store 透传该配置
+    - _需求: TWS-2, TWS-3, TWS-N2_
+  
+  - [ ] 21.2 引擎层按策略分支
+    - PDF 引擎（`engine.ts`）：根据 `config.terminologyStrategy` 分支
+      - `none`：不调用术语提取，`orchestrator.translate(..., undefined)`
+      - `one-shot`：保持现有逻辑（先 extractTerminology，再并发翻译）
+      - `wave`：调用波次执行器（见 21.5）
+    - Markdown 引擎（`markdown/engine.ts`）：同样三分支
+    - 保证 one-shot 与 none 路径与现有实现完全一致
+    - _需求: TWS-N1, TWS-3_
+  
+  - [ ] 21.3 单块术语选择器
+    - 编写 `src/lib/translation/term-selector.ts`（或同目录下）
+    - 输入：累计词表 `Map<source, { target, count? }>`、本块源文本、条数上限或 Token 上限
+    - 逻辑：在累计词表中筛选「源词出现在本块源文本中」的术语，按频率或源语言排序，按条数/Token 截断
+    - 输出：`Map<string, string>` 供注入当前块 prompt
+    - _需求: TWS-6_
+  
+  - [ ] 21.4 Orchestrator 扩展
+    - 支持按块传入术语表：例如 `perChunkTerminology?: Map<chunkId, Map<string, string>>` 或等价方式
+    - Wave 模式下，在翻译 prompt 中要求模型除译文外输出术语段（约定格式，如 `TERMS:\n词 -> 译\n...`）
+    - 解析响应，将「译文」与「术语列表」分离；返回结果中附带解析出的术语供上层合并
+    - 现有 `terminology` 参数保留，用于 one-shot 时全量注入
+    - _需求: TWS-4, TWS-5_
+  
+  - [ ] 21.5 波次执行器
+    - 编写 `src/lib/translation/wave-runner.ts`（或等效模块）
+    - 按波循环：波大小可配置（如 15～20），波内并发调用 orchestrator 翻译当前波
+    - 每波结束后：解析本波各块返回的术语列表，合并入累计词表（去重、冲突策略：首次或频率优先）
+    - 下一波开始前：对下一波每个 chunk 调用单块术语选择器，得到该块注入术语表，传入 orchestrator
+    - 支持 progress/status/log 回调与取消 signal
+    - _需求: TWS-4, TWS-5, TWS-N3_
+  
+  - [ ] 21.6 集成与回归
+    - 完成 PDF/Markdown 引擎中 `wave` 分支对波次执行器的调用
+    - 验证 `none` / `one-shot` 行为与现有一致；验证 `wave` 端到端可运行
+    - 可选：后处理阶段对 wave 策略使用最终累计词表再做一次术语替换
+    - _需求: TWS-N1_
+
 ## Markdown 输入支持实现任务
 
 - [x] 18. 实现 Markdown 输入支持 (已完成)
@@ -481,6 +594,307 @@
    - 实现：错误码枚举、错误消息统一管理器、日志系统
    - 优势：方便维护、统一格式、易于扩展
 
+## 翻译质量优化实现任务
+
+- [ ] 22. 实现翻译 Prompt 优化系统
+  - [ ] 22.1 重构 Prompt 构建器（保持向后兼容）
+    - 将现有的 `buildTranslationPrompt` 方法提取为独立模块 `src/lib/translation/prompt-builder.ts`
+    - **保持现有功能不变**：领域上下文（domainContext）继续作为必需参数
+    - **保持现有 Prompt 结构**：任务描述 → 领域上下文 → 术语表 → 格式要求
+    - **新增可选功能**：添加 customInstructions 参数（可选）
+    - 确保所有文本块使用相同的 Prompt 模板
+    - _需求: 26.1, 26.2, 26.3, 26.4_
+    
+    **重要**：这是重构任务，不是重写。现有的 Prompt 逻辑保持不变，只是：
+    1. 提取为独立模块，便于测试和维护
+    2. 添加可选的 customInstructions 参数
+    3. 不改变现有的 domainContext 使用方式
+  
+  - [ ] 22.2 扩展翻译配置接口
+    - 在 `src/types/translation.ts` 的 TranslationConfig 中添加可选字段：
+      ```typescript
+      promptConfig?: {
+        customInstructions?: string;  // 新增：用户自定义指令
+      }
+      ```
+    - **不修改现有字段**：domainContext, sourceLanguage, targetLanguage 保持不变
+    - 更新前端配置表单，在高级设置中添加"特殊翻译要求"输入框（可选）
+    - _需求: 26.5_
+  
+  - [ ] 22.3 集成 Prompt 构建器到翻译引擎
+    - 修改 `src/lib/translation/orchestrator.ts` 使用重构后的 PromptBuilder
+    - **保持现有调用方式**：继续传递 config.domainContext
+    - **添加新参数**：传递 config.promptConfig?.customInstructions（如果存在）
+    - 确保所有文本块使用相同的 Prompt 模板
+    - _需求: 26.6_
+  
+  - [ ] 22.4 编写 Prompt 构建的属性测试
+    - **属性 21：Prompt 构建一致性**
+    - 验证所有块使用相同的 Prompt 模板（除了文本内容）
+    - 验证 domainContext 始终被包含
+    - 验证 customInstructions 正确注入（如果提供）
+    - **验证需求: 26.3**
+
+- [ ] 23. 实现翻译后处理系统
+  - [ ] 23.1 创建格式修复模块
+    - 编写 `src/lib/translation/format-fixer.ts` 实现格式修复功能
+    - HTML 表格转 Markdown 表格
+    - 数学公式空格修复（2 I → 2I）
+    - 列表缩进修复
+    - Markdown 语法错误修复
+    - _需求: 27.1_
+  
+  - [ ] 23.2 创建一致性检查模块
+    - 编写 `src/lib/translation/consistency-checker.ts` 实现一致性检查
+    - 检测中英文混杂问题
+    - 检查专业术语翻译一致性
+    - 生成不一致项报告
+    - _需求: 27.2_
+  
+  - [ ] 23.3 创建完整性验证模块
+    - 编写 `src/lib/translation/completeness-validator.ts` 实现完整性验证
+    - 比较原文和译文的段落数量
+    - 验证图片引用完整性
+    - 验证 Markdown 语法有效性
+    - _需求: 27.3_
+  
+  - [ ] 23.4 创建质量评分模块
+    - 编写 `src/lib/translation/quality-scorer.ts` 实现质量评分
+    - 评估完整性、一致性、格式保留、可读性四个维度
+    - 生成问题列表（类型、位置、严重程度、建议）
+    - 计算总分（0-100）
+    - _需求: 27.4_
+  
+  - [ ] 23.5 创建后处理管道
+    - 编写 `src/lib/translation/post-processor.ts` 实现 TranslationPostProcessor 接口
+    - 集成格式修复、一致性检查、完整性验证、质量评分
+    - 实现后处理流程：翻译完成 → 格式修复 → 一致性检查 → 完整性验证 → 质量评分 → 最终输出
+    - 记录所有自动修复操作
+    - 支持跳过某些后处理步骤（配置选项）
+    - _需求: 27.5, 27.6_
+  
+  - [ ] 23.6 集成后处理到翻译引擎
+    - 修改 `src/lib/translation/engine.ts` 在翻译完成后调用后处理器
+    - 在结果中包含质量报告和自动修复日志
+    - 支持配置是否启用后处理和自动修复
+    - _需求: 27.5, 27.6_
+  
+  - [ ] 23.7 更新结果预览组件
+    - 修改 `src/components/ResultPreview.tsx` 显示质量报告
+    - 显示质量评分和问题列表
+    - 提供"查看修复详情"功能
+    - 支持撤销自动修复（可选）
+    - _需求: 27.4, 27.5_
+  
+  - [ ] 23.8 编写后处理的属性测试
+    - **属性 22：格式修复幂等性**
+    - **属性 23：质量评分范围**
+    - **验证需求: 27.1, 27.4**
+
+- [ ] 24. 实现图片命名优化
+  - [ ] 24.1 创建图片命名策略
+    - 编写 `src/lib/image/naming-strategy.ts` 实现 ImageNamingStrategy 接口
+    - 支持三种命名模式：descriptive（默认）、hash、sequential
+    - 实现描述性命名规则（figure_*, table_*, photo_*, image_*）
+    - 确保文件名符合规范（仅字母数字下划线连字符，小写，≤100字符）
+    - 处理文件名冲突（添加序号后缀）
+    - _需求: 28.1, 28.2_
+  
+  - [ ] 24.2 实现 Alt 文本生成
+    - 在 ImageNamingStrategy 中实现 generateAltText 方法
+    - 优先使用原文图片说明（翻译后）
+    - 若无说明，使用视觉模型生成描述
+    - 生成描述性 alt 文本格式：`![图 1.1: 描述](./images/filename.jpg)`
+    - _需求: 28.3_
+  
+  - [ ] 24.3 可选：生成图片元数据
+    - 为每张图片生成元数据（filename, originalHash, page, type, altText, description）
+    - 在 images 目录下生成 metadata.json 文件
+    - _需求: 28.4_
+  
+  - [ ] 24.4 集成命名策略到 PDF 处理器
+    - 修改 `src/lib/pdf/processor.ts` 使用 ImageNamingStrategy
+    - 支持配置命名模式
+    - 在 Markdown 输出中使用描述性 alt 文本
+    - _需求: 28.1, 28.2, 28.3_
+  
+  - [ ] 24.5 更新配置界面
+    - 在高级设置中添加图片命名策略选项
+    - 提供三种模式的说明和示例
+    - _需求: 28.5_
+  
+  - [ ] 24.6 编写图片命名的属性测试
+    - **属性 24：图片文件名唯一性**
+    - **验证需求: 28.2**
+
+- [ ] 25. 实现术语表功能
+  - [ ] 25.1 创建术语表数据结构
+    - 编写 `src/lib/terminology/types.ts` 定义 Glossary, TermPair 等类型
+    - 支持术语分类、使用说明、频率统计
+    - _需求: 29.1_
+  
+  - [ ] 25.2 创建术语表管理器
+    - 编写 `src/lib/terminology/manager.ts` 实现 TerminologyManager 接口
+    - 实现创建、加载、保存术语表功能
+    - 支持导入/导出（CSV、JSON 格式）
+    - 提供预设术语表模板（常见领域）
+    - _需求: 29.1_
+  
+  - [ ] 25.3 实现术语提取功能
+    - 在 TerminologyManager 中实现 extractTerms 方法
+    - 使用 LLM 从翻译结果中提取术语对
+    - 统计术语频率
+    - 返回术语对列表供用户审核
+    - _需求: 29.3_
+  
+  - [ ] 25.4 实现术语应用功能
+    - 在 TerminologyManager 中实现 applyGlossary 方法
+    - 在翻译 Prompt 中注入术语表
+    - 格式：专业术语对照表：\n- Term A → 术语 A\n- Term B → 术语 B
+    - _需求: 29.2_
+  
+  - [ ] 25.5 实现术语一致性验证
+    - 在 TerminologyManager 中实现 validateConsistency 方法
+    - 检测术语翻译不一致
+    - 生成一致性报告（得分、不一致项、术语使用统计）
+    - 提供修正建议
+    - _需求: 29.4_
+  
+  - [ ] 25.6 创建术语表编辑界面
+    - 编写 `src/components/TerminologyEditor.tsx` 术语表编辑组件
+    - 支持添加/编辑/删除术语
+    - 显示术语分类和使用说明
+    - 支持导入/导出功能
+    - _需求: 29.1_
+  
+  - [ ] 25.7 集成术语表到翻译流程
+    - 修改翻译配置支持启用术语表
+    - 在翻译前应用术语表到 Prompt
+    - 在翻译后验证术语一致性
+    - 在结果中包含术语一致性报告
+    - _需求: 29.2, 29.4_
+  
+  - [ ] 25.8 实现术语高亮功能
+    - 在预览界面高亮显示术语表中的术语
+    - 鼠标悬停显示术语翻译和说明
+    - 支持点击术语跳转到术语表
+    - _需求: 29.5_
+  
+  - [ ] 25.9 编写术语表的属性测试
+    - **属性 25：术语一致性验证**
+    - **验证需求: 29.4**
+
+- [ ] 26. 实现详细日志系统
+  - [ ] 26.1 创建日志记录器
+    - 编写 `src/lib/logging/logger.ts` 实现 TranslationLogger 接口
+    - 支持四种日志级别：INFO, WARN, ERROR, DEBUG
+    - 记录时间戳、级别、消息、上下文信息
+    - 支持日志过滤（按级别、关键词、时间范围、任务ID）
+    - _需求: 30.1, 30.2_
+  
+  - [ ] 26.2 集成日志到翻译流程
+    - 在所有关键步骤添加日志记录
+    - 记录文件上传、验证、解析、分块、翻译、后处理等事件
+    - 记录处理耗时和性能指标
+    - 记录错误和警告详情
+    - _需求: 30.2, 30.5_
+  
+  - [ ] 26.3 创建日志展示组件
+    - 编写 `src/components/TranslationLog.tsx` 日志展示组件
+    - 实时显示日志流
+    - 使用颜色编码区分日志级别
+    - 支持日志过滤和搜索
+    - 提供"仅显示问题"选项
+    - _需求: 30.3, 30.4_
+  
+  - [ ] 26.4 实现日志导出功能
+    - 支持导出为 TXT 和 JSON 格式
+    - 在翻译完成后生成问题摘要
+    - _需求: 30.3_
+  
+  - [ ] 26.5 集成日志到进度监控
+    - 修改 `src/components/ProgressMonitor.tsx` 集成日志展示
+    - 在进度监控界面显示实时日志
+    - 支持展开/折叠日志详情
+    - _需求: 30.3_
+
+- [ ] 27. 质量优化集成测试
+  - [ ] 27.1 端到端测试 Prompt 优化
+    - 测试不同领域背景的翻译效果
+    - 验证特殊指令的应用
+    - 测试 Prompt 一致性
+    - _需求: 26.1-26.6_
+  
+  - [ ] 27.2 端到端测试后处理系统
+    - 测试格式修复功能（表格、公式、列表）
+    - 测试一致性检查（中英混杂、术语一致性）
+    - 测试完整性验证（段落数量、图片引用）
+    - 测试质量评分准确性
+    - _需求: 27.1-27.6_
+  
+  - [ ] 27.3 端到端测试图片命名
+    - 测试三种命名模式
+    - 验证文件名唯一性和规范性
+    - 测试 Alt 文本生成
+    - _需求: 28.1-28.5_
+  
+  - [ ] 27.4 端到端测试术语表功能
+    - 测试术语提取准确性
+    - 测试术语应用效果
+    - 测试一致性验证
+    - 测试术语高亮功能
+    - _需求: 29.1-29.5_
+  
+  - [ ] 27.5 端到端测试日志系统
+    - 测试日志记录完整性
+    - 测试日志过滤和搜索
+    - 测试日志导出功能
+    - _需求: 30.1-30.5_
+
+## 实时翻译预览实现任务
+
+_参考: docs/specs/features/REAL_TIME_TRANSLATION_PREVIEW.md_
+
+- [ ] 28. 实现实时翻译预览
+  - [ ] 28.1 后端：Orchestrator 支持 onChunkComplete 回调
+    - 在 `TranslateOptions` 中增加 `onChunkComplete?: (chunkId, translatedText, pageNumber?) => void`
+    - 在每块翻译成功时调用该回调（传入 chunkId、原始译文、pageNumber）
+    - _功能方案: 实时翻译预览 §3.1_
+  - [ ] 28.2 后端：Engine 与 API 透传并推送 chunk-complete
+    - Markdown/PDF 引擎的 translate 增加可选参数 onChunkComplete，透传给 orchestrator 的 options
+    - API 层在调用 engine 时传入 onChunkComplete，在该回调中向 SSE 流推送事件 `{ type: "chunk-complete", data: { chunkId, translatedText, pageNumber } }`
+    - 扩展 `TranslateEvent` 类型，增加 `| { type: "chunk-complete"; data: { chunkId: string; translatedText: string; pageNumber?: number } }`
+    - _功能方案: 实时翻译预览 §3.1, §3.2_
+  - [ ] 28.3 前端：状态与 SSE 消费
+    - 在 store 或翻译页状态中维护 liveChunks（如 `translationState.liveChunks`），开始翻译时清空，收到 chunk-complete 时按 chunkId 插入并排序
+    - 翻译完成或进入结果页时清空 liveChunks
+    - _功能方案: 实时翻译预览 §3.2_
+  - [ ] 28.4 前端：实时预览 UI
+    - 在进度监控区域下方增加「实时翻译预览」区块，根据 liveChunks 按文档顺序渲染（块标识 + 译文），默认折叠、可展开、可滚动
+    - _功能方案: 实时翻译预览 §2.2_
+
+## 翻译调试/复盘日志实现任务
+
+_参考: docs/specs/features/TRANSLATION_DEBUG_LOG.md、需求 31_
+
+- [ ] 29. 实现翻译调试/复盘日志
+  - [ ] 29.1 类型与开关
+    - 在 `@/types/translation.ts` 或单独类型文件中增加 `ChunkDebugEntry`、`TranslationDebugLog`（meta + chunks）
+    - 增加环境变量或配置项（如 `ENABLE_TRANSLATION_DEBUG_LOG`），默认关闭
+    - _需求: 31.1；功能方案 §2.1, §2.3_
+  - [ ] 29.2 Orchestrator 收集块级调试数据
+    - 通过可选回调（如 `onChunkDebug?: (data: ChunkDebugEntry) => void`）在每块完成时上报：chunkId、pageNumber、sourceText、userPrompt（可选）、rawTranslation、status、durationMs、error
+    - 在 `TranslateOptions` 中增加 `onChunkDebug`，由 API/Engine 层传入
+    - _需求: 31.4；功能方案 §3.1, §3.2 方案 A_
+  - [ ] 29.3 API 层写入 translation-debug.json
+    - 在翻译 API 中，若开关开启则传入 onChunkDebug，将收到的条目 push 到数组；翻译（及后处理）完成后，从 results 补充 postProcessedTranslation，按 taskId 写入 `output/<taskId>/translation-debug.json`
+    - 任务取消时可选写入已完成的块 + meta.cancelled 或 finishedAt: null
+    - 确保任务目录清理时该文件一并删除（随现有清理逻辑）
+    - _需求: 31.2, 31.3, 31.5；功能方案 §2.2, §3.2_
+  - [ ] 29.4 验收与文档
+    - 开启开关完成一次翻译后，检查 output/<taskId>/translation-debug.json 存在且含 meta 与 chunks；关闭开关时不生成文件
+    - _需求: 31.6；功能方案 §5_
+
 ## 注意事项
 
 ### 技术实现
@@ -511,3 +925,29 @@
 - **步骤式流程**：上传 → 分析 → 配置 → 翻译 → 结果
 - **预设 + 自定义**：领域上下文和语言选择都支持预设列表和自定义输入
 - **架构简洁**：后续可能开发其他工具，保持架构简洁便于扩展
+
+### 翻译质量优化原则
+- **Prompt 设计**：使用通用角色 + 动态领域注入，避免硬编码特定领域
+- **分层结构**：角色定义、任务描述、领域上下文、格式要求、特殊指令五层结构
+- **后处理优先级**：P0（格式修复、一致性检查）、P1（图片命名、日志）、P2（术语表）
+- **自动修复原则**：仅修复明确可修复的问题（格式、空格），不改变语义
+- **质量评分维度**：完整性、一致性、格式保留、可读性四个维度
+- **术语一致性**：通过 Prompt 注入 + 后处理验证双重保证
+- **图片命名策略**：默认使用描述性名称，支持哈希和顺序编号备选
+- **日志详细程度**：支持用户选择，默认 INFO 级别，调试时可切换到 DEBUG
+
+### 实现优先级
+根据用户需求和影响范围，质量优化功能的实现优先级如下：
+
+**P0（核心功能，必须实现）**：
+- 任务 22：翻译 Prompt 优化系统（直接影响翻译质量）
+- 任务 23：翻译后处理系统（自动修复常见问题）
+
+**P1（重要功能，建议实现）**：
+- 任务 24：图片命名优化（提升用户体验）
+- 任务 26：详细日志系统（便于问题追踪）
+
+**P2（增强功能，可选实现）**：
+- 任务 25：术语表功能（适用于专业领域翻译）
+
+建议按照 P0 → P1 → P2 的顺序实施，每个优先级完成后进行集成测试。

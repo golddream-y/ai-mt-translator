@@ -65,14 +65,20 @@ const PARSE_MODE_OPTIONS = [
   { value: ParseMode.PRECISION, label: "精确模式" },
 ];
 
+const TERMINOLOGY_STRATEGY_OPTIONS: { value: "none" | "one-shot" | "wave"; label: string }[] = [
+  { value: "none", label: "不使用" },
+  { value: "one-shot", label: "一次性提取" },
+  { value: "wave", label: "波次增量" },
+];
+
 export function TranslationConfig() {
   const { configState, updateConfig, uploadState, analysisState } = useTranslationStore();
-  const [showCustomDomain, setShowCustomDomain] = useState(false);
   const [showCustomSourceLang, setShowCustomSourceLang] = useState(false);
   const [showCustomTargetLang, setShowCustomTargetLang] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showImageTransKeyInput, setShowImageTransKeyInput] = useState(false);
   const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null);
+  const [isGeneratingDomainSummary, setIsGeneratingDomainSummary] = useState(false);
 
   // 加载服务端配置
   useEffect(() => {
@@ -92,6 +98,7 @@ export function TranslationConfig() {
           updateConfig({
             imageTranslation: {
               enabled: data.imageTranslation.enabled,
+              mode: data.imageTranslation.mode || "disabled",
               apiKey: "", // API Key 不从服务端传到前端，保持空
               endpoint: data.imageTranslation.endpoint,
               model: data.imageTranslation.model,
@@ -108,15 +115,6 @@ export function TranslationConfig() {
     if (code === "auto") return "自动检测";
     const preset = LANGUAGE_PRESETS.find(p => p.value === code);
     return preset ? preset.label : code;
-  };
-
-  const handleDomainChange = (value: string) => {
-    if (value === "custom") {
-      setShowCustomDomain(true);
-    } else {
-      setShowCustomDomain(false);
-      updateConfig({ domainContext: value });
-    }
   };
 
   const handleSourceLangChange = (value: string) => {
@@ -139,6 +137,37 @@ export function TranslationConfig() {
 
   const isDisabled = uploadState.file === null;
 
+  // 生成领域摘要
+  const handleGenerateDomainSummary = async () => {
+    if (!uploadState.taskId) {
+      alert("请先上传文件");
+      return;
+    }
+
+    setIsGeneratingDomainSummary(true);
+    try {
+      const response = await fetch("/api/generate-domain-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskId: uploadState.taskId }),
+      });
+
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || "生成领域摘要失败");
+      }
+
+      const data = await response.json();
+      if (data.summary) {
+        updateConfig({ domainContext: data.summary });
+      }
+    } catch (error: any) {
+      alert(`生成领域摘要失败: ${error.message}`);
+    } finally {
+      setIsGeneratingDomainSummary(false);
+    }
+  };
+
   return (
     <div className="w-full bg-white rounded-lg shadow p-6 space-y-6">
       <div className="flex items-center justify-between border-b pb-4">
@@ -154,42 +183,60 @@ export function TranslationConfig() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* 左侧列：基础上下文 */}
         <div className="space-y-6">
-            {/* 领域上下文 */}
+            {/* 领域上下文：textarea，可自动生成并填入，用户可手动调整 */}
             <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                领域上下文
-                <span className="text-gray-500 ml-2" title="指定文档的专业领域，有助于提高专业术语翻译准确性">
-                    ℹ️
-                </span>
-                </label>
-                <div className="relative">
-                    <select
-                    value={configState.domainContext}
-                    onChange={(e) => handleDomainChange(e.target.value)}
-                    disabled={isDisabled}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100 appearance-none bg-white"
+                <div className="flex items-center justify-between mb-2">
+                    <label className="block text-sm font-medium text-gray-700">
+                        领域上下文
+                        <span className="text-gray-500 ml-2" title="指定文档的专业领域，有助于提高专业术语翻译准确性">
+                            ℹ️
+                        </span>
+                    </label>
+                    <button
+                        type="button"
+                        onClick={handleGenerateDomainSummary}
+                        disabled={isDisabled || isGeneratingDomainSummary}
+                        className="px-3 py-1 text-xs font-medium rounded-md border border-blue-500 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5"
                     >
-                    {DOMAIN_PRESETS.map((preset) => (
-                        <option key={preset.value} value={preset.value}>
-                        {preset.label}
-                        </option>
-                    ))}
-                    <option value="custom">自定义...</option>
-                    </select>
-                    <div className="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-gray-500">
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
-                    </div>
+                        {isGeneratingDomainSummary ? (
+                            <>
+                                <svg className="animate-spin h-3 w-3" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                </svg>
+                                生成中...
+                            </>
+                        ) : (
+                            <>
+                                <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                                </svg>
+                                自动生成
+                            </>
+                        )}
+                    </button>
                 </div>
-                {showCustomDomain && (
-                <input
-                    type="text"
-                    placeholder="请输入领域上下文（如：美国社保退休政策）"
+                <textarea
+                    rows={3}
+                    placeholder="可留空或填写领域描述（如：美国社保退休政策）；点击「自动生成」按钮将根据文档首尾页智能生成"
                     value={configState.domainContext}
                     onChange={(e) => updateConfig({ domainContext: e.target.value })}
                     disabled={isDisabled}
-                    className="w-full mt-2 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100 resize-y min-h-[4rem]"
                 />
-                )}
+                <div className="flex flex-wrap gap-2 mt-2">
+                    {DOMAIN_PRESETS.map((preset) => (
+                        <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() => updateConfig({ domainContext: preset.value })}
+                            disabled={isDisabled}
+                            className="px-2.5 py-1 text-xs rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:border-gray-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                        >
+                            {preset.label}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             {/* 解析模式 */}
@@ -216,6 +263,29 @@ export function TranslationConfig() {
                     {configState.parseMode === ParseMode.AUTO && "自动根据页面复杂度选择最佳模"}
                     {configState.parseMode === ParseMode.FAST && "仅提取文本，速度快但可能丢失排版"}
                     {configState.parseMode === ParseMode.PRECISION && "使用视觉模型分析，保留排版但速度较慢"}
+                </p>
+            </div>
+
+            {/* 术语策略 */}
+            <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                    术语策略
+                    <span className="text-gray-500 ml-2" title="控制如何生成与注入术语表以保持全文术语一致">ℹ️</span>
+                </label>
+                <select
+                    value={configState.terminologyStrategy ?? "one-shot"}
+                    onChange={(e) => updateConfig({ terminologyStrategy: e.target.value as "none" | "one-shot" | "wave" })}
+                    disabled={isDisabled}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100 bg-white"
+                >
+                    {TERMINOLOGY_STRATEGY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                </select>
+                <p className="text-xs text-gray-500 mt-1">
+                    {configState.terminologyStrategy === "none" && "不提取术语表，仅靠领域上下文"}
+                    {(configState.terminologyStrategy === "one-shot" || !configState.terminologyStrategy) && "翻译前首尾采样一次提取术语，所有块共用"}
+                    {configState.terminologyStrategy === "wave" && "边翻译边积累术语，按波注入（一致性更好，耗时更长）"}
                 </p>
             </div>
         </div>

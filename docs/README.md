@@ -1,28 +1,58 @@
 # AI MT Translator 文档中心
 
-**完整文档列表与分类见仓库根目录 [DOCS_INDEX.md](../DOCS_INDEX.md)。** 本页为 docs 目录内导航与按场景的快速入口。
+本页为项目文档的完整索引与导航中心。
 
-## 📚 文档结构
+## 📚 完整文档索引
 
-### 规格与设计
-- [需求文档](./specs/requirements.md) - 功能需求与验收标准
-- [设计文档](./specs/design.md) - 系统架构与技术设计
-- [任务清单](./specs/tasks.md) - 开发任务追踪
-- [PDF→Markdown（GLM-OCR）方案](./specs/PDF_TO_MARKDOWN_GLM_OCR.md) - 多模态/OCR 管线方案
-- [产品需求文档（PRD）](./design/AI_MT_TRANSLATOR_PRD.md) - 初始 PRD
-- [技术设计文档](./design/AI_MT_TRANSLATOR_TECH_DESIGN.md) - 初始技术设计
+### 一、项目概览
 
-### 使用与配置
-- [配置指南](./guides/CONFIG_GUIDE.md) - 模型与翻译配置
-- [环境配置](./guides/ENV_GUIDE.md) - 开发/生产环境与 .env
-- [提供商配置](./guides/PROVIDER_CONFIG.md) - 各模型提供商示例
-- [图片翻译指南](./guides/IMAGE_TRANSLATION_GUIDE.md) - 图片内文字翻译
-- [Markdown 支持](./guides/MARKDOWN_SUPPORT.md) - Markdown 翻译说明
+| 文档 | 说明 |
+|------|------|
+| [上下文总结](./CONTEXT_SUMMARY.md) | 项目现状、已实现功能、技术架构、配置与待办 |
+| [待实现特性清单](./TODO.md) | 未完成的主要特性清单（功能级别） |
+| [变更日志](../CHANGELOG.md) | 版本更新与功能变更记录 |
 
-### 故障排除与测试
-- [故障排除指南](./troubleshooting/TROUBLESHOOTING.md) - 常见问题
-- [性能优化](./troubleshooting/PERFORMANCE_OPTIMIZATION.md) - 性能优化记录
-- [测试状态](./testing/TEST_STATUS.md) - 测试覆盖率与已知问题
+### 二、使用与配置
+
+| 文档 | 说明 |
+|------|------|
+| [配置指南](./guides/CONFIG_GUIDE.md) | 模型与翻译相关配置说明 |
+| [环境配置](./guides/ENV_GUIDE.md) | 开发/生产环境、.env 与 .env.local 使用 |
+| [提供商配置](./guides/PROVIDER_CONFIG.md) | OpenAI、火山引擎、阿里云百炼等接入示例 |
+| [图片翻译指南](./guides/IMAGE_TRANSLATION_GUIDE.md) | 图片内文字翻译（豆包 Seed）使用方式 |
+| [Markdown 支持](./guides/MARKDOWN_SUPPORT.md) | Markdown 文件翻译与图片处理说明 |
+
+### 三、规格与设计
+
+| 文档 | 说明 |
+|------|------|
+| [需求文档](./specs/requirements.md) | 功能需求与验收标准 |
+| [设计文档](./specs/design.md) | 系统架构、数据流、核心模块 |
+| [任务清单](./specs/tasks.md) | 开发任务与进度 |
+| [功能特性方案](./specs/features/) | 新功能特性的技术方案 |
+| &nbsp;&nbsp;└─ [PDF→Markdown（GLM-OCR）方案](./specs/features/PDF_TO_MARKDOWN_GLM_OCR.md) | PDF 经多模态/OCR 转 Markdown 再翻译的技术方案（应用内模块化） |
+| [翻译优化方案](./specs/optimization/) | 翻译产物优化相关技术方案 |
+| &nbsp;&nbsp;├─ [产物优化说明](./specs/optimization/TRANSLATION_OUTPUT_OPTIMIZATION.md) | Chunk 流程处理、自动领域摘要、界面改进 |
+| &nbsp;&nbsp;└─ [术语一致性方案](./specs/optimization/TERMINOLOGY_CONSISTENCY.md) | 术语表提取与一致性保证 |
+| [产品需求文档（PRD）](./design/AI_MT_TRANSLATOR_PRD.md) | 初始产品需求 |
+| [技术设计文档](./design/AI_MT_TRANSLATOR_TECH_DESIGN.md) | 初始技术设计 |
+
+### 四、开发与测试
+
+| 文档 | 说明 |
+|------|------|
+| [测试状态](./testing/TEST_STATUS.md) | 测试覆盖率与已知问题 |
+
+### 五、故障排除
+
+| 文档 | 说明 |
+|------|------|
+| [故障排除指南](./troubleshooting/TROUBLESHOOTING.md) | 常见问题与解决方案 |
+| [性能优化](./troubleshooting/PERFORMANCE_OPTIMIZATION.md) | 性能优化记录与建议 |
+
+---
+
+**查找建议**：先看 [上下文总结](./CONTEXT_SUMMARY.md) 了解项目全貌，再按上表进入对应分类。
 
 ## 🎯 快速导航
 

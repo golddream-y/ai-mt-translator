@@ -37,6 +37,17 @@ export interface TranslateRequest {
     concurrency: number;
     rateLimit: number;
     maxPages?: number | null;
+    terminologyStrategy?: "none" | "one-shot" | "wave";
+    imageTranslation?: {
+      mode: "disabled" | "manual" | "auto";
+      selectedImages?: string[];
+      autoDetectMinLength?: number;
+      apiKey?: string;
+      endpoint?: string;
+      model?: string;
+      size?: string;
+      additionalPrompt?: string;
+    };
   };
 }
 
@@ -49,6 +60,7 @@ export interface LogEventData {
 export type TranslateEvent =
   | { type: "progress"; data: TranslationProgress }
   | { type: "complete"; data: TranslateCompleteData }
+  | { type: "chunk-complete"; data: { chunkId: string; translatedText: string; pageNumber?: number } }
   | { type: "error"; data: { message: string; code: string } }
   | { type: "log"; data: LogEventData };
 
@@ -74,6 +86,8 @@ export interface TranslateCompleteData {
     error: string;
     originalText?: string; // 用于重试
   }[];
+  /** 本次翻译使用的术语表（源→译），供结果页展示与纠错参考 */
+  terminology?: Array<{ source: string; target: string }>;
 }
 
 export interface HealthCheckResponse {

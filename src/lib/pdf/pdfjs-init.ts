@@ -9,9 +9,9 @@ if (typeof window === "undefined") {
   // 设置环境变量来禁用 worker
   process.env.PDFJS_DISABLE_WORKER = "1";
   
-  // 确保 NODE_ENV 已设置
+  // 确保 NODE_ENV 已设置（使用类型断言绕过只读限制）
   if (!process.env.NODE_ENV) {
-    process.env.NODE_ENV = "production";
+    (process.env as any).NODE_ENV = "production";
   }
 }
 

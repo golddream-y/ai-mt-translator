@@ -49,7 +49,7 @@
 | ✅ | **领域上下文** | 预设 + 自定义领域术语，提升专业翻译一致性 |
 | ✅ | **Docker 部署** | Dockerfile + docker-compose，一键容器化 |
 | ✅ | **UI/UX** | 模型卡片配置、响应式布局、API Key 安全输入、进度可视化 |
-| 🚧 | **PDF→Markdown（多模态 OCR）** | 基于 Ollama 多模态模型，将扫描件/图片型 PDF 经 OCR 转为带图 Markdown 再翻译；应用内模块化，每阶段有中间产物（[方案文档](docs/specs/PDF_TO_MARKDOWN_GLM_OCR.md)） |
+| 🚧 | **PDF→Markdown（多模态 OCR）** | 基于 Ollama 多模态模型，将扫描件/图片型 PDF 经 OCR 转为带图 Markdown 再翻译；应用内模块化，每阶段有中间产物（[方案文档](docs/specs/features/PDF_TO_MARKDOWN_GLM_OCR.md)） |
 | 📋 | **本地 Ollama 集成** | 文本翻译走 OpenAI 兼容 API，OCR/多模态走 Ollama 原生 `/api/chat` + Base64 传图 |
 
 > ✅ 已完成 &nbsp; 🚧 方案已定/开发中 &nbsp; 📋 规划中
@@ -132,7 +132,7 @@ curl http://localhost:3000/api/health   # 健康检查
 ## 项目结构
 
 ```
-├── docs/                    # 项目文档（见 DOCS_INDEX.md）
+├── docs/                    # 项目文档（见 docs/README.md）
 │   ├── guides/              # 使用与配置指南
 │   ├── specs/               # 需求、设计、任务、技术方案
 │   └── troubleshooting/     # 故障排除与性能优化
@@ -169,11 +169,12 @@ npm start            # 生产运行
 
 ## 文档
 
-完整文档索引见 **[DOCS_INDEX.md](./DOCS_INDEX.md)**：
+完整文档索引见 **[文档中心](docs/README.md)**：
 
+- [变更日志](CHANGELOG.md) — 版本更新与功能变更记录
 - [上下文总结](docs/CONTEXT_SUMMARY.md) — 项目全貌与最新状态
 - [需求文档](docs/specs/requirements.md) · [设计文档](docs/specs/design.md) · [任务清单](docs/specs/tasks.md)
-- [PDF→Markdown 技术方案](docs/specs/PDF_TO_MARKDOWN_GLM_OCR.md) — 多模态 OCR 管线（🚧 开发中）
+- [PDF→Markdown 技术方案](docs/specs/features/PDF_TO_MARKDOWN_GLM_OCR.md) — 多模态 OCR 管线（🚧 开发中）
 - [故障排除](docs/troubleshooting/TROUBLESHOOTING.md)
 
 ---

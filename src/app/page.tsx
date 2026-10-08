@@ -28,6 +28,7 @@ export default function Home() {
     setResult,
     setTranslationError,
     updateConfig,
+    addLiveChunk,
   } = useTranslationStore();
 
   const [currentStep, setCurrentStep] = useState<"upload" | "analyze" | "config" | "translate" | "result">("upload");
@@ -111,6 +112,7 @@ export default function Home() {
           concurrency: configState.concurrency,
           rateLimit: configState.rateLimit,
           maxPages: configState.maxPages,
+          terminologyStrategy: configState.terminologyStrategy ?? "one-shot",
         },
       };
 
@@ -175,6 +177,8 @@ export default function Home() {
                 });
               } else if (event.type === "progress") {
                 updateProgress(event.data);
+              } else if (event.type === "chunk-complete") {
+                addLiveChunk(event.data);
               } else if (event.type === "complete") {
                 console.log("收到 complete 事件", event.data);
                 // 从服务器获取结果文件
@@ -199,6 +203,7 @@ export default function Home() {
                       zipPath: event.data.outputPaths.zip,
                       statistics: event.data.statistics,
                       failedChunksDetails: event.data.failedChunksDetails,
+                      terminology: event.data.terminology ?? null,
                     });
                     console.log("setResult 完成");
                   } catch (e) {
@@ -211,6 +216,7 @@ export default function Home() {
                       zipPath: event.data.outputPaths.zip,
                       statistics: event.data.statistics,
                       failedChunksDetails: event.data.failedChunksDetails,
+                      terminology: event.data.terminology ?? null,
                     });
                   }
                 }
@@ -236,8 +242,8 @@ export default function Home() {
     } catch (error: any) {
       if (error.name === "AbortError") {
         console.log("翻译任务已取消");
-        // 取消后回到配置步骤
-        setCurrentStep("config");
+        // 取消后留在当前步骤，ProgressMonitor 会显示「已取消」和「重新开始翻译」
+        setCurrentStep("translate");
       } else {
         setTranslationError(error.message || "翻译失败");
       }
@@ -384,6 +390,7 @@ export default function Home() {
                 setAutoRedirectSeconds(null);
                 setCurrentStep("result");
               }}
+              onRestart={handleStartTranslation}
             />
 
             {/* 实时日志面板 */}

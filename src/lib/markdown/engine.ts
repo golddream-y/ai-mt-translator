@@ -6,14 +6,18 @@
 import { MarkdownProcessor } from "@/lib/markdown/processor";
 import { SmartTextChunker } from "@/lib/translation/chunker";
 import { TranslationAgentOrchestrator, LogCallback } from "@/lib/translation/orchestrator";
+import { extractTerminology } from "@/lib/translation/terminology-extractor";
+import { runWaveTranslation } from "@/lib/translation/wave-runner";
+import { postProcessTranslationResults } from "@/lib/translation/post-processor";
 import { ImageTranslator } from "@/lib/image/translator";
 import {
   TranslationConfig,
   TextChunk,
   TranslationResult,
+  TranslationProgress,
   ProgressCallback,
 } from "@/types/translation";
-import { StatusCallback } from "@/lib/translation/engine";
+import { StatusCallback, type TerminologyEntry } from "@/lib/translation/engine";
 import { logger } from "@/lib/errors/logger";
 import fs from "fs/promises";
 import path from "path";
@@ -23,6 +27,8 @@ export interface MarkdownTranslationResult {
   results: TranslationResult[];
   downloadedImages: number;
   totalImages: number;
+  /** 本次翻译使用的术语表，供结果页展示 */
+  terminology?: TerminologyEntry[];
 }
 
 export class MarkdownTranslationEngine {
@@ -45,7 +51,14 @@ export class MarkdownTranslationEngine {
     config: TranslationConfig,
     onProgress?: ProgressCallback,
     onStatus?: StatusCallback,
-    onLog?: LogCallback
+    onLog?: LogCallback,
+    signal?: AbortSignal,
+    /** 每块翻译成功时回调，用于实时预览 */
+    onChunkComplete?: (chunkId: string, translatedText: string, pageNumber?: number) => void,
+    /** 每块完成时回调，用于复盘日志 */
+    onChunkDebug?: (entry: import("@/types/translation").ChunkDebugEntry) => void,
+    /** 每次大模型请求/响应时回调，用于 llm-calls.json */
+    onLlmCall?: (entry: import("@/types/translation").LlmCallLogEntry) => void
   ): Promise<MarkdownTranslationResult> {
     const sendStatus = (status: string) => {
       logger.info(status);
@@ -139,23 +152,96 @@ export class MarkdownTranslationEngine {
         sendStatus(`文本分块完成，共 ${chunksToTranslate.length} 个翻译块`);
       }
 
-      // 4. 执行翻译
-      sendStatus(`开始翻译，并发数: ${config.concurrency}，共 ${chunksToTranslate.length} 块`);
-      
-      const translationResults = await this.orchestrator.translate(
-        chunksToTranslate,
-        config,
-        (progress) => {
-          if (onProgress) {
-            onProgress({
-              ...progress,
-              currentMode: "fast",
-            });
+      // 4. 术语表：按策略分支（none / one-shot / wave）
+      const strategy = config.terminologyStrategy ?? "one-shot";
+      let terminology: Map<string, string> | undefined;
+
+      if (signal?.aborted) {
+        throw new DOMException("任务已取消", "AbortError");
+      }
+
+      if (strategy === "none") {
+        terminology = undefined;
+        sendStatus("未使用术语表，将仅使用领域上下文进行翻译");
+      } else if (strategy === "wave") {
+        terminology = undefined;
+        sendStatus("使用波次增量术语翻译，按波进行…");
+        onLog?.("info", "术语策略: 波次增量，按波翻译并积累术语，每波合并后注入下一波", {
+          strategy: "wave",
+          chunkCount: chunksToTranslate.length,
+        });
+      } else {
+        if (chunksToTranslate.length > 0) {
+          try {
+            sendStatus("正在提取关键术语...");
+            terminology = await extractTerminology(chunksToTranslate, config, onLlmCall);
+            if (signal?.aborted) throw new DOMException("任务已取消", "AbortError");
+            if (terminology && terminology.size > 0) {
+              sendStatus(`术语表已生成，共 ${terminology.size} 条术语`);
+              if (onLog) {
+                onLog("info", `术语表已生成，共 ${terminology.size} 条术语`, {
+                  terminologyCount: terminology.size,
+                  preview: Array.from(terminology.entries()).slice(0, 5).map(([k, v]) => `${k} -> ${v}`).join(", ")
+                });
+              }
+            } else {
+              sendStatus("未提取到术语，将使用领域上下文进行翻译");
+            }
+          } catch (error: any) {
+            logger.warn("术语提取失败，将继续翻译但不使用术语表", { error: error.message });
+            if (onLog) onLog("warn", "术语提取失败，将继续翻译但不使用术语表", { error: error.message });
+            terminology = undefined;
           }
-        },
-        sendStatus,
-        onLog
-      );
+        } else {
+          terminology = undefined;
+        }
+      }
+
+      // 5. 执行翻译
+      const progressWrapper = (progress: TranslationProgress) => {
+        if (onProgress) {
+          onProgress({
+            ...progress,
+            currentMode: "fast",
+          });
+        }
+      };
+      let translationResults: TranslationResult[];
+      let usedTerminology: TerminologyEntry[] | undefined;
+      if (strategy === "wave") {
+        const waveOut = await runWaveTranslation(
+          chunksToTranslate,
+          config,
+          this.orchestrator,
+          progressWrapper,
+          sendStatus,
+          onLog,
+          signal,
+          { onChunkComplete, onChunkDebug, onLlmCall }
+        );
+        translationResults = waveOut.results;
+        usedTerminology = waveOut.terminology.size > 0
+          ? Array.from(waveOut.terminology.entries()).map(([source, target]) => ({ source, target }))
+          : undefined;
+      } else {
+        translationResults = await this.orchestrator.translate(
+          chunksToTranslate,
+          config,
+          progressWrapper,
+          sendStatus,
+          onLog,
+          terminology,
+          signal,
+          { onChunkComplete, onChunkDebug, onLlmCall }
+        );
+        usedTerminology = terminology && terminology.size > 0
+          ? Array.from(terminology.entries()).map(([source, target]) => ({ source, target }))
+          : undefined;
+      }
+
+      if (signal?.aborted) {
+        throw new DOMException("任务已取消", "AbortError");
+      }
 
       logger.info("翻译完成", {
         totalChunks: chunksToTranslate.length,
@@ -163,26 +249,44 @@ export class MarkdownTranslationEngine {
         failed: translationResults.filter((r) => r.status === "failed").length,
       });
 
-      // 5. 重建翻译后的 Markdown（需要知道哪些段落被翻译了）
+      // 5. 重组前按 chunkId 排序，保证正文顺序与原文一致
+      const sortedResults = this.sortTranslationResultsByChunkId(translationResults);
+
+      // 6. 后处理：页码清理、边界去重、术语统一等
+      sendStatus("正在进行后处理优化...");
+      const postProcessedResults = postProcessTranslationResults(sortedResults, {
+        removePageNumbers: true,
+        fixRunOnSections: true,
+        normalizeListFormat: true,
+        fixTypos: true,
+        boundaryDedup: true,
+        terminology: terminology,
+      });
+      sendStatus("后处理完成");
+
+      // 6. 重建翻译后的 Markdown（需要知道哪些段落被翻译了）
       // 如果设置了页数限制，只输出翻译的部分；否则输出整个文档（翻译部分+原文）
       const onlyTranslatedPart = config.maxPages !== null && config.maxPages > 0 && chunksToTranslate.length < allChunks.length;
+      const overlap = config.chunkOptions?.overlap ?? 200;
       const translatedMarkdown = this.reconstructMarkdown(
         processed.content,
         textSegments,
-        translationResults,
+        postProcessedResults,
         chunksToTranslate,
-        onlyTranslatedPart
+        onlyTranslatedPart,
+        overlap
       );
 
-      // 6. 保存翻译后的 Markdown
+      // 7. 保存翻译后的 Markdown
       const outputPath = path.join(outputDir, "translation.md");
       await fs.writeFile(outputPath, translatedMarkdown, "utf-8");
 
       return {
         translatedMarkdown,
-        results: translationResults,
+        results: postProcessedResults,
         downloadedImages: processed.metadata.downloadedCount,
         totalImages: processed.images.length,
+        terminology: usedTerminology,
       };
     } catch (error: any) {
       logger.error("Markdown 翻译失败", {
@@ -269,15 +373,49 @@ export class MarkdownTranslationEngine {
   }
 
   /**
+   * 按 chunkId 排序翻译结果（seg0_chunk_0, seg0_chunk_1, seg1_chunk_0, ...）
+   */
+  private sortTranslationResultsByChunkId(results: TranslationResult[]): TranslationResult[] {
+    return [...results].sort((a, b) => {
+      const aMatch = a.chunkId.match(/^seg(\d+)_chunk_(\d+)$/);
+      const bMatch = b.chunkId.match(/^seg(\d+)_chunk_(\d+)$/);
+      if (!aMatch || !bMatch) return a.chunkId.localeCompare(b.chunkId);
+      const segA = parseInt(aMatch[1], 10);
+      const segB = parseInt(bMatch[1], 10);
+      if (segA !== segB) return segA - segB;
+      return parseInt(aMatch[2], 10) - parseInt(bMatch[2], 10);
+    });
+  }
+
+  /**
+   * 将同一 segment 下多个 chunk 的译文按顺序拼接。
+   * 不在译文中做固定字符数截断（避免残句）；块间重复由后处理 boundaryDedup 处理。
+   */
+  private joinChunkTranslationsWithOverlapStrip(
+    segmentResults: TranslationResult[],
+    _overlap: number
+  ): string {
+    const sorted = this.sortTranslationResultsByChunkId(segmentResults);
+    const texts = sorted
+      .filter((r) => r.status === "success")
+      .map((r) => r.translatedText);
+    if (texts.length === 0) return "";
+    if (texts.length === 1) return texts[0];
+    return texts.join("\n");
+  }
+
+  /**
    * 重建翻译后的 Markdown
    * @param onlyTranslatedPart 是否只输出已翻译的部分（用于页数限制）
+   * @param overlap 分块重叠字符数（拼接时不再按字符截断译文，重复由后处理 boundaryDedup 处理）
    */
   private reconstructMarkdown(
     originalMarkdown: string,
     segments: Array<{ text: string; start: number; end: number }>,
     results: TranslationResult[],
     translatedChunks: TextChunk[],
-    onlyTranslatedPart: boolean = false
+    onlyTranslatedPart: boolean = false,
+    overlap: number = 200
   ): string {
     const lines = originalMarkdown.split("\n");
 
@@ -326,11 +464,8 @@ export class MarkdownTranslationEngine {
           }
         }
 
-        // 合并翻译结果
-        const translatedText = segmentResults
-          .filter(r => r.status === "success")
-          .map(r => r.translatedText)
-          .join("\n");
+        // 合并翻译结果（去掉相邻 chunk 重叠部分）
+        const translatedText = this.joinChunkTranslationsWithOverlapStrip(segmentResults, overlap);
 
         if (translatedText) {
           translatedContent.push(translatedText);
@@ -369,11 +504,8 @@ export class MarkdownTranslationEngine {
         }
       }
 
-      // 合并翻译结果
-      const translatedText = segmentResults
-        .filter(r => r.status === "success")
-        .map(r => r.translatedText)
-        .join("\n");
+      // 合并翻译结果（去掉相邻 chunk 重叠部分）
+      const translatedText = this.joinChunkTranslationsWithOverlapStrip(segmentResults, overlap);
 
       if (translatedText) {
         // 替换原始段落

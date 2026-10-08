@@ -12,7 +12,7 @@ import { tempFileManager } from "@/lib/storage/temp";
 import { getTranslationModelConfig, getVisionModelConfig } from "@/lib/config/models";
 import { getEnvConfig } from "@/lib/config/env";
 import { ParseMode, ComplexityReport } from "@/types/pdf";
-import { TranslationConfig, TranslationProgress } from "@/types/translation";
+import { TranslationConfig, TranslationProgress, ChunkDebugEntry, TaskDebugMeta, TranslationDebugLog, LlmCallLogEntry } from "@/types/translation";
 import { PDFComplexityAnalyzer } from "@/lib/pdf/analyzer";
 import { logger } from "@/lib/errors/logger";
 import fs from "fs/promises";
@@ -70,6 +70,7 @@ export async function POST(request: Request): Promise<Response> {
           rateLimit: requestConfig.rateLimit || envConfig.concurrency.rateLimit || 10,
           maxRetries: 3,
           maxPages: requestConfig.maxPages !== undefined ? requestConfig.maxPages : null,
+          terminologyStrategy: (requestConfig.terminologyStrategy as TranslationConfig["terminologyStrategy"]) ?? "one-shot",
           chunkOptions: {
             minSize: requestConfig.chunkSize
               ? requestConfig.chunkSize - 100
@@ -108,6 +109,26 @@ export async function POST(request: Request): Promise<Response> {
 
         sendStatus("正在准备翻译任务...");
 
+        const enableDebugLog = process.env.ENABLE_TRANSLATION_DEBUG_LOG === "true";
+        const enableLlmLog = process.env.ENABLE_LLM_IO_LOG === "true";
+        const debugChunks: ChunkDebugEntry[] = [];
+        const llmCalls: LlmCallLogEntry[] = [];
+
+        const onChunkComplete = (chunkId: string, translatedText: string, pageNumber?: number) => {
+          if (abortController?.signal.aborted) return;
+          const event: TranslateEvent = {
+            type: "chunk-complete",
+            data: { chunkId, translatedText, pageNumber },
+          };
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        };
+
+        const onChunkDebug = enableDebugLog
+          ? (entry: ChunkDebugEntry) => { debugChunks.push(entry); }
+          : undefined;
+
+        const onLlmCall = enableLlmLog ? (entry: LlmCallLogEntry) => { llmCalls.push(entry); } : undefined;
+
         // 发送日志事件的辅助函数
         const sendLog = (
           level: "info" | "warn" | "error" | "debug",
@@ -125,9 +146,10 @@ export async function POST(request: Request): Promise<Response> {
         };
 
         // 4.5 根据文件类型执行不同的翻译流程
-        let lastProgress: TranslationProgress | null = null;
+        let lastProgress: TranslationProgress | null = null as TranslationProgress | null;
         let results: any[];
         let totalPages: number;
+        let terminology: Array<{ source: string; target: string }> | undefined;
 
         if (isMarkdown) {
           // Markdown 文件翻译
@@ -149,12 +171,16 @@ export async function POST(request: Request): Promise<Response> {
               }
             },
             sendStatus,
-            sendLog
+            sendLog,
+            abortController?.signal,
+            onChunkComplete,
+            onChunkDebug,
+            onLlmCall
           );
 
           results = mdResult.results;
           totalPages = 1; // Markdown 没有页数概念
-          
+          terminology = mdResult.terminology;
           sendStatus(`Markdown 翻译完成，图片: ${mdResult.downloadedImages}/${mdResult.totalImages}`);
         } else {
           // PDF 文件翻译（原有逻辑）
@@ -170,7 +196,7 @@ export async function POST(request: Request): Promise<Response> {
           }
 
           const engine = new DocumentTranslationEngine();
-          const { results: pdfResults, processedDoc: processed } = await engine.translate(
+          const { results: pdfResults, processedDoc: processed, terminology: pdfTerminology } = await engine.translate(
             inputFilePath,
             translationConfig,
             complexityReport,
@@ -185,13 +211,18 @@ export async function POST(request: Request): Promise<Response> {
               }
             },
             sendStatus,
-            sendLog
+            sendLog,
+            abortController?.signal,
+            onChunkComplete,
+            onChunkDebug,
+            onLlmCall
           );
 
           results = pdfResults;
           totalPages = processed.pages.length;
+          terminology = pdfTerminology;
 
-          // 生成其他格式输出（PDF）
+          // 生成其他格式输出（PDF），传入 overlap 以便拼接时去重
           const outputs = await generateAllOutputs(results, processed.images, {
             sourceLanguage: translationConfig.sourceLanguage,
             targetLanguage: translationConfig.targetLanguage,
@@ -199,9 +230,11 @@ export async function POST(request: Request): Promise<Response> {
             outputDir: dirs.output,
             markdownOptions: {
               allPages: processed.pages,
+              overlap: translationConfig.chunkOptions?.overlap ?? 200,
             },
           });
 
+          await fs.writeFile(path.join(dirs.output, "translation.md"), outputs.markdown, "utf-8");
           await fs.writeFile(path.join(dirs.output, "translation.html"), outputs.html, "utf-8");
           await fs.writeFile(path.join(dirs.output, "translation.txt"), outputs.plainText, "utf-8");
         }
@@ -221,6 +254,7 @@ export async function POST(request: Request): Promise<Response> {
               if (line.startsWith('### ')) return `<h3>${line.slice(4)}</h3>`;
               if (line.match(/^!\[.*\]\((.+)\)$/)) {
                 const match = line.match(/^!\[(.*)\]\((.+)\)$/);
+                if (!match) return line;
                 let imgPath = match[2];
                 // 根据用途选择不同的路径格式
                 if (useRelativePath) {
@@ -309,6 +343,42 @@ ${htmlContent}
           }
         }
 
+        if (enableDebugLog && debugChunks.length > 0) {
+          const resultByChunkId = new Map(results.map((r: { chunkId: string; translatedText: string }) => [r.chunkId, r.translatedText]));
+          for (const entry of debugChunks) {
+            entry.postProcessedTranslation = resultByChunkId.get(entry.chunkId);
+          }
+          const successful = results.filter((r: { status: string }) => r.status === "success").length;
+          const failed = results.filter((r: { status: string }) => r.status === "failed").length;
+          const skipped = results.filter((r: { status: string }) => r.status === "skipped").length;
+          const meta: TaskDebugMeta = {
+            taskId,
+            startedAt: new Date(startTime).toISOString(),
+            finishedAt: new Date().toISOString(),
+            sourceLanguage: translationConfig.sourceLanguage,
+            targetLanguage: translationConfig.targetLanguage,
+            totalChunks: results.length,
+            successfulChunks: successful,
+            failedChunks: failed,
+            skippedChunks: skipped,
+            cancelled: abortController?.signal.aborted ?? false,
+          };
+          const debugLog: TranslationDebugLog = { meta, chunks: debugChunks };
+          await fs.writeFile(
+            path.join(dirs.output, "translation-debug.json"),
+            JSON.stringify(debugLog, null, 2),
+            "utf-8"
+          );
+        }
+
+        if (enableLlmLog && llmCalls.length > 0) {
+          await fs.writeFile(
+            path.join(dirs.output, "llm-calls.json"),
+            JSON.stringify(llmCalls, null, 2),
+            "utf-8"
+          );
+        }
+
         // 检查是否已取消
         if (abortController?.signal.aborted) {
           controller.enqueue(
@@ -349,12 +419,15 @@ ${htmlContent}
                 duration,
               },
               // 从最后的 progress 获取完整的失败信息（包含 originalText 用于重试）
-              failedChunksDetails: lastProgress?.failedChunksList?.map((f) => ({
-                chunkId: f.chunkId,
-                pageNumber: f.pageNumber,
-                error: f.error,
-                originalText: f.originalText,
-              })) || [],
+              failedChunksDetails: lastProgress && lastProgress.failedChunksList
+                ? lastProgress.failedChunksList.map((f) => ({
+                    chunkId: f.chunkId,
+                    pageNumber: f.pageNumber,
+                    error: f.error,
+                    originalText: f.originalText,
+                  }))
+                : [],
+              terminology,
             },
           };
 
@@ -371,16 +444,25 @@ ${htmlContent}
           successful: results.filter((r) => r.status === "success").length,
         });
       } catch (error: any) {
-        logger.error("翻译失败", { error: error.message });
-        const errorEvent: TranslateEvent = {
-          type: "error",
-          data: {
-            message: error.message || "未知错误",
-            code: error.errorCode || "TRANSLATION_ERROR",
-          },
-        };
-        const errorData = JSON.stringify(errorEvent);
-        controller.enqueue(encoder.encode(`data: ${errorData}\n\n`));
+        const isAbort = error?.name === "AbortError" || abortController?.signal.aborted;
+        if (isAbort) {
+          logger.info("翻译任务已取消");
+          const cancelEvent: TranslateEvent = {
+            type: "error",
+            data: { message: "任务已取消", code: "CANCELLED" },
+          };
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(cancelEvent)}\n\n`));
+        } else {
+          logger.error("翻译失败", { error: error.message });
+          const errorEvent: TranslateEvent = {
+            type: "error",
+            data: {
+              message: error.message || "未知错误",
+              code: error.errorCode || "TRANSLATION_ERROR",
+            },
+          };
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(errorEvent)}\n\n`));
+        }
         controller.close();
       }
     },

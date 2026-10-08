@@ -31,13 +31,23 @@ import {
 
 export interface ProgressMonitorProps {
   onViewResults?: () => void;
+  /** 取消后点击「重新开始翻译」时调用 */
+  onRestart?: () => void;
 }
 
-export function ProgressMonitor({ onViewResults }: ProgressMonitorProps) {
+export function ProgressMonitor({ onViewResults, onRestart }: ProgressMonitorProps) {
   const { translationState, cancelTranslation, resultState } = useTranslationStore();
   const [isFailedExpanded, setIsFailedExpanded] = useState(false);
+  const [isLivePreviewExpanded, setIsLivePreviewExpanded] = useState(false);
 
-  if (!translationState.isTranslating && !translationState.progress) {
+  // 翻译中、有进度、或已取消（有 error 且为取消）时都显示
+  const isCancelled = translationState.error === "任务已取消";
+  const shouldShow =
+    translationState.isTranslating ||
+    translationState.progress ||
+    isCancelled;
+
+  if (!shouldShow) {
     return null;
   }
 
@@ -99,31 +109,53 @@ export function ProgressMonitor({ onViewResults }: ProgressMonitorProps) {
             )}
           </div>
         </div>
-        {translationState.isTranslating && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={cancelTranslation}
-            className="text-red-600 border-red-200 hover:bg-red-50 hover:border-red-300"
-          >
-            <XCircle className="w-4 h-4 mr-1.5" />
-            取消任务
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {isCancelled && onRestart && (
+            <Button
+              size="sm"
+              onClick={onRestart}
+              className="bg-blue-600 hover:bg-blue-700 text-white"
+            >
+              <RefreshCw className="w-4 h-4 mr-1.5" />
+              重新开始翻译
+            </Button>
+          )}
+          {translationState.isTranslating && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={cancelTranslation}
+              className="text-red-600 border-red-200 hover:bg-red-50 hover:border-red-300"
+            >
+              <XCircle className="w-4 h-4 mr-1.5" />
+              取消任务
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="p-6">
         {error && (
-          <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg">
+          <div className={cn(
+            "mb-4 p-4 rounded-lg border",
+            isCancelled ? "bg-amber-50 border-amber-200" : "bg-red-50 border-red-200"
+          )}>
             <div className="flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
+              <AlertCircle className={cn("w-5 h-5 flex-shrink-0 mt-0.5", isCancelled ? "text-amber-500" : "text-red-500")} />
               <div className="flex-1">
-                <p className="text-sm font-medium text-red-800">翻译出错</p>
-                <p className="text-sm text-red-700 mt-1">{error}</p>
+                <p className={cn("text-sm font-medium", isCancelled ? "text-amber-800" : "text-red-800")}>
+                  {isCancelled ? "任务已取消" : "翻译出错"}
+                </p>
+                <p className={cn("text-sm mt-1", isCancelled ? "text-amber-700" : "text-red-700")}>{error}</p>
+                {isCancelled && progress && (
+                  <p className="text-xs text-amber-600 mt-2">
+                    已完成 {progress.completedChunks + progress.failedChunks} / {progress.totalChunks} 个文本块，可修改配置后重新开始。
+                  </p>
+                )}
               </div>
             </div>
             {/* 如果有部分结果，显示查看按钮 */}
-            {(resultState.markdown || resultState.zipPath) && onViewResults && (
+            {!isCancelled && (resultState.markdown || resultState.zipPath) && onViewResults && (
               <div className="mt-3 pt-3 border-t border-red-200 flex items-center justify-between">
                 <p className="text-xs text-red-600">
                   已完成 {successCount} 个文本块的翻译，可以查看部分结果
@@ -284,6 +316,50 @@ export function ProgressMonitor({ onViewResults }: ProgressMonitorProps) {
                 variant={failedCount > 0 ? "warning" : "success"}
               />
             </div>
+
+            {/* 实时翻译预览（默认折叠） */}
+            {translationState.liveChunks && translationState.liveChunks.length > 0 && (
+              <Collapsible open={isLivePreviewExpanded} onOpenChange={setIsLivePreviewExpanded}>
+                <CollapsibleTrigger asChild>
+                  <button className="w-full flex items-center justify-between p-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors group">
+                    <div className="flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-slate-500" />
+                      <span className="text-sm font-medium text-slate-800">
+                        实时翻译预览（{translationState.liveChunks.length} 块）
+                      </span>
+                    </div>
+                    {isLivePreviewExpanded ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    )}
+                  </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <div className="mt-2 border border-slate-200 rounded-lg overflow-hidden bg-white">
+                    <div className="max-h-60 overflow-y-auto p-2">
+                      {translationState.liveChunks.map((entry, index) => (
+                        <div
+                          key={entry.chunkId}
+                          className={cn(
+                            "p-3 rounded-md text-sm",
+                            index !== translationState.liveChunks.length - 1 && "mb-2 border-b border-slate-100"
+                          )}
+                        >
+                          <div className="flex items-center gap-2 mb-1.5 text-slate-500 text-xs">
+                            <span className="font-mono">{entry.chunkId}</span>
+                            {entry.pageNumber != null && (
+                              <span className="bg-slate-100 px-1.5 py-0.5 rounded">第 {entry.pageNumber} 页</span>
+                            )}
+                          </div>
+                          <p className="text-slate-800 whitespace-pre-wrap break-words">{entry.translatedText}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            )}
 
             {/* 失败详情折叠面板 */}
             {progress.failedChunksList && progress.failedChunksList.length > 0 && (
